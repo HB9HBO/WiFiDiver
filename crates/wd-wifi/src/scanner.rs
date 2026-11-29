@@ -1,6 +1,7 @@
 //! Scan-Thread: liest periodisch den Scan-Cache und löst neue Scans aus.
 //!
-//! Neue Scans: direkt über nl80211 (braucht CAP_NET_ADMIN), sonst über NetworkManager
+//! Neue Scans: direkt über nl80211 (braucht CAP_NET_ADMIN), sonst über das Hilfsprogramm
+//! (`wifidiver-monitor --scan`, hat die Capability), sonst über NetworkManager
 //! (`nmcli dev wifi rescan`), sonst wird nur der Cache gelesen (der füllt sich, wenn ein anderes
 //! Programm scannt).
 
@@ -154,6 +155,8 @@ impl Worker {
 
         let oui = OuiDb::load();
         let nm = nm_running();
+        // Hilfsprogramm mit CAP_NET_ADMIN (falls installiert) zum Auslösen der Scans
+        let helper = crate::monitor::helper_status().ok();
         let mut nl: Option<Nl80211> = None;
         let mut last_status = None::<String>;
         let t0 = Instant::now();
@@ -234,10 +237,17 @@ impl Worker {
                     if let Some(n) = nl.as_mut() {
                         match n.trigger_scan(i.index) {
                             Trigger::Started | Trigger::Busy => {}
+                            Trigger::NotPermitted if helper.is_some() => {
+                                if let Err(e) = helper_scan(helper.as_deref().unwrap(), &i.name)
+                                    && status.is_empty()
+                                {
+                                    status = e;
+                                }
+                            }
                             Trigger::NotPermitted if nm => nm_rescan(&i.name),
                             Trigger::NotPermitted => {
                                 if status.is_empty() {
-                                    status = "Scan auslösen braucht CAP_NET_ADMIN oder NetworkManager – es wird nur der Kernel-Cache gelesen".into();
+                                    status = "Scan auslösen braucht CAP_NET_ADMIN, das Hilfsprogramm (cd helper && make && sudo make install) oder NetworkManager – es wird nur der Kernel-Cache gelesen".into();
                                 }
                             }
                             Trigger::Failed(e) if status.is_empty() => {
@@ -343,6 +353,48 @@ fn nm_rescan(iface: &str) {
         &["dev", "wifi", "rescan", "ifname", iface],
         Duration::from_secs(5),
     );
+}
+
+/// Scan über das Hilfsprogramm auslösen (`wifidiver-monitor --scan IFACE`)
+#[cfg(target_os = "linux")]
+fn helper_scan(helper: &std::path::Path, iface: &str) -> Result<(), String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut c = Command::new(helper)
+        .args(["--scan", iface])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Hilfsprogramm: {e}"))?;
+    let until = Instant::now() + Duration::from_secs(5);
+    let st = loop {
+        match c.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = c.kill();
+                let _ = c.wait();
+                return Err("Hilfsprogramm antwortet nicht".into());
+            }
+        }
+    };
+    match st.code() {
+        // 0 = gestartet, 3 = es läuft schon ein Scan
+        Some(0 | 3) => Ok(()),
+        Some(2) => Err(
+            "Hilfsprogramm kennt --scan noch nicht – neu installieren: cd helper && make && \
+             sudo make install"
+                .into(),
+        ),
+        _ => {
+            let mut e = String::new();
+            if let Some(mut err) = c.stderr.take() {
+                let _ = err.read_to_string(&mut e);
+            }
+            Err(format!("Scan auslösen (Hilfsprogramm): {}", e.trim()))
+        }
+    }
 }
 
 /// Programm starten, höchstens `t` warten; stdout bei Erfolg

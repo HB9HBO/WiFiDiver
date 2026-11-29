@@ -57,8 +57,10 @@ mit neuem Abstimmplan. B210 an USB 3 mit 56 MS/s: ~86 Sweeps/s auf 2.4 GHz, 2.7 
 Standard ist auf 25/s begrenzt (ungebremst etwa dreimal so viel CPU).
 
 WLAN (M2, in Arbeit): Der Scan liest den Scan-Cache des Kernels über nl80211 – ohne root. Neue Scans
-löst WifiDiver direkt aus, wenn es CAP_NET_ADMIN hat, sonst über NetworkManager (`nmcli dev wifi
-rescan`), sonst wird nur der Cache gelesen. Die Beacon-Elemente werten wir selbst aus (SSID, Kanal,
+löst WifiDiver direkt aus, wenn es CAP_NET_ADMIN hat, sonst über das Hilfsprogramm
+(`wifidiver-monitor --scan IFACE`, hat die Capability; einmalig `cd helper && make && sudo make
+install`), sonst über NetworkManager (`nmcli dev wifi rescan`), sonst wird nur der Cache gelesen.
+Ein `setcap` auf die Programmdatei ist damit nicht nötig (und ginge bei jedem Bauen verloren). Die Beacon-Elemente werten wir selbst aus (SSID, Kanal,
 Breite 20–320 MHz, Sicherheit inkl. WPA3/OWE/802.11r, PMF, Generation, Auslastung, Clients).
 AP-Tabelle unten (sortierbar per Klick auf den Spaltenkopf, Textfilter, nur aktuelles Band),
 AP-Kurven im Spektrum (Klick wählt aus), Doppelklick in der Tabelle: Band wechseln, Sweep-Bereich

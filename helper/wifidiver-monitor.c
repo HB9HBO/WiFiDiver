@@ -9,6 +9,9 @@
  *     anlegen, sonst den Typ des Interfaces umschalten) und beim Beenden alles zurückstellen
  *   - Kanäle wechseln (Liste und Verweilzeit kommen über stdin)
  *   - Frames mitschneiden und gekürzt an stdout weitergeben
+ *   - mit "--scan <interface>": nur einen WLAN-Scan auslösen und sofort beenden (damit die
+ *     Oberfläche ohne eigene Capabilities neue Scans bekommt; die Ergebnisse liest sie selbst
+ *     unprivilegiert aus dem Scan-Cache des Kernels)
  *
  * Die Frames werden hier NICHT ausgewertet: Funkdaten kann jeder senden, die Auswertung passiert
  * im unprivilegierten Python-Prozess. Hier wird nur die Radiotap-Länge gelesen, um zu kürzen.
@@ -465,13 +468,45 @@ static int fail(const char *fmt, ...)
     return 1;
 }
 
+/* Exit-Codes von --scan */
+enum { SCAN_STARTED = 0, SCAN_USAGE = 2, SCAN_BUSY = 3, SCAN_FAILED = 4 };
+
+/* Nur einen Scan auslösen (wie "iw dev <if> scan trigger"); keine Frames, kein Monitormodus. */
+static int scan_only(const char *name)
+{
+    unsigned idx = if_nametoindex(name);
+    if (!idx) {
+        fprintf(stderr, "Interface %s nicht gefunden\n", name);
+        return SCAN_FAILED;
+    }
+    int err = nl_init();
+    if (err) {
+        fprintf(stderr, "nl80211 nicht verfügbar: %s\n", strerror(-err));
+        return SCAN_FAILED;
+    }
+    struct nlbuf b;
+    nl_start(&b, nl_family, NL80211_CMD_TRIGGER_SCAN, 0);
+    nl_put_u32(&b, NL80211_ATTR_IFINDEX, idx);
+    err = nl_talk(&b, NULL, 0, NULL);
+    if (err == -EBUSY)
+        return SCAN_BUSY;
+    if (err) {
+        fprintf(stderr, "%s\n", strerror(-err));
+        return SCAN_FAILED;
+    }
+    return SCAN_STARTED;
+}
+
 int main(int argc, char **argv)
 {
     static char obuf[1 << 16];
     setvbuf(stdout, obuf, _IOFBF, sizeof obuf);
+    if (argc == 3 && strcmp(argv[1], "--scan") == 0 && valid_name(argv[2]))
+        return scan_only(argv[2]);
     if (argc != 2 || !valid_name(argv[1])) {
-        fprintf(stderr, "Aufruf: wifidiver-monitor <wlan-interface>\n");
-        return 2;
+        fprintf(stderr, "Aufruf: wifidiver-monitor <wlan-interface>\n"
+                        "       wifidiver-monitor --scan <wlan-interface>\n");
+        return SCAN_USAGE;
     }
     strcpy(orig_name, argv[1]);
     orig_ifindex = if_nametoindex(orig_name);
