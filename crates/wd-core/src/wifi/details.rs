@@ -668,6 +668,45 @@ fn he6_power_type(d: &[u8]) -> Option<String> {
     })
 }
 
+/// Was der Monitormodus über dieses Netz weiss (`now` = Zeit des Schnappschusses)
+pub fn monitor_section(d: &super::monitor::BssStat, now: f64) -> Section {
+    let mut sec = Section::new("Monitormodus");
+    sec.add("Clients (beobachtet)", d.clients.to_string());
+    sec.add(
+        "Signal (Beacons)",
+        d.signal.map_or("–".into(), |v| format!("{v:.0} dBm")),
+    );
+    sec.add("Beacons empfangen", d.beacons.to_string());
+    sec.add("Daten-Frames vom AP", d.frames.to_string());
+    if d.frames > 0 {
+        sec.add(
+            "Wiederholungen vom AP",
+            format!("{:.0} %", d.retries as f64 / d.frames as f64 * 100.0),
+        );
+    }
+    if d.deauth > 0 {
+        sec.add(
+            "Deauth/Disassoc",
+            format!("{}  (viele in kurzer Zeit: Störung oder Angriff)", d.deauth),
+        );
+    }
+    if d.hidden {
+        sec.add(
+            "Versteckte SSID",
+            if d.ssid.is_empty() {
+                "ja".to_string()
+            } else {
+                format!("ja – aufgedeckt: {}", d.ssid)
+            },
+        );
+    }
+    sec.add(
+        "Zuletzt gehört",
+        format!("vor {:.0} s", (now - d.last).max(0.0)),
+    );
+    sec
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -602,7 +602,14 @@ impl Wifi {
             ui.weak(format!("{m}: nicht mehr im Scan"));
             return;
         };
-        let sections = wd_core::wifi::details::ap_details(ap);
+        let mut sections = wd_core::wifi::details::ap_details(ap);
+        // Monitormodus: was er über dieses Netz weiss (nach „Allgemein“)
+        if let Some(snap) = &self.mon.snap
+            && let Some(b) = snap.bss(&m)
+        {
+            let k = 1.min(sections.len());
+            sections.insert(k, wd_core::wifi::details::monitor_section(b, snap.t));
+        }
         let raw = wd_core::wifi::details::raw_text(&ap.ies);
         let title = format!("{}   ({})", ap.display_ssid(), ap.bssid);
         sections_ui(ui, &title, &sections, &raw);
