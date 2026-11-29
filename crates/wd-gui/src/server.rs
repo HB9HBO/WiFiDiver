@@ -428,9 +428,10 @@ impl Core {
             return;
         }
         let pause = paused || w.held;
+        // z.B. „Interfaces neu suchen“ oder neu eingesteckter Adapter
+        w.refresh_ifaces();
         match &w.scanner {
             None => {
-                w.refresh_ifaces();
                 w.scanner = Some(wd_wifi::WifiScanner::start(
                     &self.saved.wifi_iface,
                     self.saved.wifi_interval_s,
@@ -484,7 +485,11 @@ impl Core {
                     WifiEvent::Aps { iface, aps } => WifiMsg::Aps { iface, aps },
                     WifiEvent::Status(s) => WifiMsg::Status(s),
                     WifiEvent::Link(l) => WifiMsg::Link(l),
-                    WifiEvent::Error(e) => WifiMsg::Error(e),
+                    // Hinweis auf die Demo-Quelle passt am Server nicht
+                    WifiEvent::Error(e) => WifiMsg::Error(format!(
+                        "am Server: {}",
+                        e.split(" (zum Testen").next().unwrap_or(&e)
+                    )),
                 });
             }
         }
