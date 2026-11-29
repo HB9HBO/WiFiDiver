@@ -3,6 +3,7 @@
 
 use eframe::egui::{self, Align2, Color32, FontId, RichText, Sense, vec2};
 use wd_core::classify::{self, Burst, Class, Classifier, Finding};
+use wd_core::overlays::{self, Overlay};
 use wd_core::{Band, Grid, Sweep, band::MIN_SPAN_MHZ, grid::nan_max};
 use web_time::Instant;
 
@@ -104,6 +105,8 @@ pub struct WdApp {
     next_findings: f64,
     /// Wasserfallzeile ohne Offset (Eingang der Erkennung)
     raw_row: Vec<f32>,
+    /// Funkdienste des aktuellen Bandes
+    ovls: (Band, Vec<Overlay>),
 }
 
 impl WdApp {
@@ -184,6 +187,7 @@ impl WdApp {
             findings: Vec::new(),
             next_findings: 0.0,
             raw_row: Vec::new(),
+            ovls: (band, overlays::for_band(band)),
             cfg,
             opts,
         };
@@ -441,12 +445,16 @@ impl WdApp {
             egui::CollapsingHeader::new("WLAN")
                 .default_open(true)
                 .show(ui, |ui| self.wifi_section(ui));
-            egui::CollapsingHeader::new("Signalerkennung")
-                .default_open(true)
-                .show(ui, |ui| self.detect_section(ui));
             egui::CollapsingHeader::new("Darstellung")
                 .default_open(true)
                 .show(ui, |ui| self.display_section(ui));
+            egui::CollapsingHeader::new("Signalerkennung")
+                .default_open(true)
+                .show(ui, |ui| self.detect_section(ui));
+            egui::CollapsingHeader::new(format!("Andere Funkdienste ({})", self.band.label()))
+                .id_salt("funkdienste")
+                .default_open(true)
+                .show(ui, |ui| self.overlay_section(ui));
         });
     }
 
@@ -486,6 +494,32 @@ impl WdApp {
         ui.checkbox(&mut self.cfg.detect_marks_wlan, "auch WLAN markieren");
         ui.add_space(4.0);
         let now = self.now();
+        // feste Höhe: die Seitenleiste springt sonst je nach Zahl der erkannten Signale
+        let list_h = 190.0;
+        let w = ui.available_width();
+        ui.allocate_ui(vec2(w, list_h), |ui| {
+            ui.set_min_size(vec2(w, list_h));
+            egui::ScrollArea::vertical()
+                .id_salt("erkannt")
+                .auto_shrink([false, false])
+                .max_height(list_h)
+                .show(ui, |ui| self.findings_list(ui, now));
+        });
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "Einordnung über Frequenzraster, Breite, Dauer und Wiederholung der letzten \
+                     5 s – keine Dekodierung. Kurze Bursts werden nur erfasst, wenn der Sweep \
+                     gerade auf ihrer Frequenz steht.",
+                )
+                .small()
+                .color(Color32::from_gray(140)),
+            )
+            .wrap(),
+        );
+    }
+
+    fn findings_list(&self, ui: &mut egui::Ui, now: f64) {
         if self.findings.is_empty() {
             ui.weak(if self.cfg.detect {
                 "(nichts erkannt)"
@@ -537,18 +571,35 @@ impl WdApp {
             .on_hover_text(&tip);
             ui.add_space(2.0);
         }
-        ui.add(
-            egui::Label::new(
-                RichText::new(
-                    "Einordnung über Frequenzraster, Breite, Dauer und Wiederholung der letzten \
-                     5 s – keine Dekodierung. Kurze Bursts werden nur erfasst, wenn der Sweep \
-                     gerade auf ihrer Frequenz steht.",
-                )
-                .small()
-                .color(Color32::from_gray(140)),
-            )
-            .wrap(),
-        );
+    }
+
+    fn overlay_section(&mut self, ui: &mut egui::Ui) {
+        self.refresh_overlays();
+        if self.ovls.1.is_empty() {
+            ui.weak("keine für dieses Band");
+        }
+        for o in &self.ovls.1 {
+            let mut on = self.cfg.overlays.contains(o.key);
+            let [r, g, b] = o.color;
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(rect, 2.0, Color32::from_rgb(r, g, b));
+                if ui.checkbox(&mut on, o.name).on_hover_text(o.hint).changed() {
+                    if on {
+                        self.cfg.overlays.insert(o.key.to_string());
+                    } else {
+                        self.cfg.overlays.remove(o.key);
+                    }
+                }
+            });
+        }
+    }
+
+    fn refresh_overlays(&mut self) {
+        if self.ovls.0 != self.band {
+            self.ovls = (self.band, overlays::for_band(self.band));
+        }
     }
 
     /// Markierungen der Erkennung im Wasserfall; gibt den Burst unter dem Mauszeiger zurück
@@ -1335,6 +1386,9 @@ impl WdApp {
         let rect = resp.rect;
         let mut zoomed = self.view.interact(&resp, rect);
         self.spectrum.paint_grid(&painter, rect, &self.view);
+        self.refresh_overlays();
+        let ovl_on = |k: &str| self.cfg.overlays.contains(k);
+        spectrum::paint_overlay_regions(&painter, rect, &self.view, &self.ovls.1, ovl_on);
         let traces = Traces {
             live: &self.live,
             avg: self.cfg.show_avg.then_some(&self.avg[..]),
@@ -1345,6 +1399,8 @@ impl WdApp {
         shade_outside(&painter, rect, &self.view, &self.grid);
         self.wifi
             .paint_curves(&painter, rect, &self.view, &self.spectrum, self.band);
+        let ovl_on = |k: &str| self.cfg.overlays.contains(k);
+        spectrum::paint_overlay_labels(&painter, rect, &self.view, &self.ovls.1, ovl_on);
         self.view.paint_drag(&painter, rect);
         if resp.clicked()
             && let Some(pos) = resp.interact_pointer_pos()
@@ -1357,7 +1413,12 @@ impl WdApp {
         }
         if let Some(pos) = resp.hover_pos() {
             let f = self.view.f_of(pos.x, rect);
-            let txt = spectrum::hover_text(self.band, f, Some(self.spectrum.db_of(pos.y, rect)));
+            let mut txt =
+                spectrum::hover_text(self.band, f, Some(self.spectrum.db_of(pos.y, rect)));
+            let other = overlays::describe(&self.ovls.1, f, |k| self.cfg.overlays.contains(k));
+            if !other.is_empty() {
+                txt += &format!("  [{}]", other.join(", "));
+            }
             painter.vline(
                 pos.x,
                 rect.y_range(),

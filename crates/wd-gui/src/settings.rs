@@ -80,6 +80,8 @@ pub struct Settings {
     pub detect_marks: bool,
     /// auch WLAN markieren
     pub detect_marks_wlan: bool,
+    /// eingeblendete Funkdienste (Schlüssel aus `wd_core::overlays`)
+    pub overlays: std::collections::BTreeSet<String>,
 }
 
 impl Default for Settings {
@@ -118,6 +120,10 @@ impl Default for Settings {
             detect_thr: 10.0,
             detect_marks: true,
             detect_marks_wlan: false,
+            overlays: wd_core::overlays::DEFAULT_ON
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
         }
     }
 }

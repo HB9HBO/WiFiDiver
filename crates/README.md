@@ -84,6 +84,9 @@ Zigbee/Thread, Bluetooth-Sprünge, Mikrowelle, FPV, ITS-G5, Radar, Dauerträger)
 Seitenleiste, Markierungen im Wasserfall (Punkt = schmal, Quadrat = breit; Mauszeiger zeigt Details).
 Abweichung: schmale Stücke am Rand des Sweep-Bereichs werden verworfen (abgeschnittene Flanken).
 Kosten: ~0,1 ms pro Wasserfallzeile.
+Seitenleiste *Andere Funkdienste*: Kanalraster im Spektrum wie in der Python-Version (Bluetooth,
+BLE-Daten und -Advertising, Zigbee/Thread, Mikrowelle; Wetterradar, ITS-G5, FPV; UWB), die
+Mausinfo nennt den Dienst an der Frequenz.
 
 Reiter *Monitor* (Linux): Monitormodus über das Hilfsprogramm `helper/wifidiver-monitor` (dasselbe wie
 in der Python-Version; einmalig `cd helper && make && sudo make install`). Kanäle reihum oder fest,

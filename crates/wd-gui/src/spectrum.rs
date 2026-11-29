@@ -4,6 +4,7 @@
 //! Last hängt damit von der Fensterbreite ab, nicht von der Anzahl Bins.
 
 use eframe::egui::{Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, pos2};
+use wd_core::overlays::{Overlay, Style};
 use wd_core::{Band, Grid, grid::nan_max};
 
 use crate::view::{FreqView, channel_at};
@@ -259,4 +260,114 @@ fn freq_ticks(view: &FreqView, width: f32) -> Vec<f64> {
         f += step;
     }
     out
+}
+
+/// Bereiche der eingeschalteten Funkdienste (hinter den Kurven)
+pub fn paint_overlay_regions(
+    painter: &Painter,
+    rect: Rect,
+    view: &FreqView,
+    ovls: &[Overlay],
+    on: impl Fn(&str) -> bool,
+) {
+    let clip = painter.with_clip_rect(rect);
+    for o in ovls
+        .iter()
+        .filter(|o| o.style == Style::Region && on(o.key))
+    {
+        let [r, g, b] = o.color;
+        let fill = Color32::from_rgba_unmultiplied(r, g, b, 26);
+        let edge = Stroke::new(1.0, Color32::from_rgba_unmultiplied(r, g, b, 120));
+        for c in o
+            .channels
+            .iter()
+            .filter(|c| view.lo <= c.center && c.center <= view.hi)
+        {
+            let x0 = view.x_of(c.center - c.width / 2.0, rect);
+            let x1 = view.x_of(c.center + c.width / 2.0, rect);
+            clip.rect_filled(Rect::from_x_y_ranges(x0..=x1, rect.y_range()), 0.0, fill);
+            clip.vline(x0, rect.y_range(), edge);
+            clip.vline(x1, rect.y_range(), edge);
+        }
+    }
+}
+
+/// Beschriftungen (oben) und Strichleisten (unten) der eingeschalteten Funkdienste
+pub fn paint_overlay_labels(
+    painter: &Painter,
+    rect: Rect,
+    view: &FreqView,
+    ovls: &[Overlay],
+    on: impl Fn(&str) -> bool,
+) {
+    let clip = painter.with_clip_rect(rect);
+    let font = FontId::proportional(11.0);
+    let (mut label_row, mut raster_row) = (0, 0);
+    for o in ovls.iter().filter(|o| on(o.key)) {
+        let [r, g, b] = o.color;
+        match o.style {
+            Style::Raster => {
+                let y1 = rect.bottom() - 2.0 - raster_row as f32 * 4.0;
+                let col = Color32::from_rgba_unmultiplied(r, g, b, 190);
+                for c in &o.channels {
+                    let w = c.width * 0.35;
+                    let x0 = view.x_of(c.center - w, rect);
+                    let x1 = view.x_of(c.center + w, rect).max(x0 + 1.0);
+                    clip.rect_filled(
+                        Rect::from_min_max(pos2(x0, y1 - 3.0), pos2(x1, y1)),
+                        0.0,
+                        col,
+                    );
+                }
+                raster_row += 1;
+            }
+            Style::Region => {
+                let chans: Vec<_> = o
+                    .channels
+                    .iter()
+                    .filter(|c| view.lo <= c.center && c.center <= view.hi)
+                    .collect();
+                if chans.is_empty() {
+                    continue;
+                }
+                let y = rect.top() + 18.0 + label_row as f32 * 13.0;
+                let col = Color32::from_rgb(r, g, b);
+                if !o.group_label.is_empty() {
+                    let lo = chans
+                        .iter()
+                        .map(|c| c.center - c.width / 2.0)
+                        .fold(f64::INFINITY, f64::min)
+                        .max(view.lo);
+                    let hi = chans
+                        .iter()
+                        .map(|c| c.center + c.width / 2.0)
+                        .fold(f64::NEG_INFINITY, f64::max)
+                        .min(view.hi);
+                    let x = view.x_of((lo + hi) / 2.0, rect);
+                    clip.text(
+                        pos2(x, y),
+                        Align2::CENTER_TOP,
+                        o.group_label,
+                        font.clone(),
+                        col,
+                    );
+                } else {
+                    // Beschriftungen, die sich überlappen würden, auslassen
+                    let mut right = f32::NEG_INFINITY;
+                    for c in chans.iter().filter(|c| !c.label.is_empty()) {
+                        let text = format!("{}{}", o.tag, c.label);
+                        let galley = painter.layout_no_wrap(text, font.clone(), col);
+                        let x = view.x_of(c.center, rect);
+                        let half = galley.size().x / 2.0;
+                        if x - half < right + 4.0 {
+                            continue;
+                        }
+                        right = x + half;
+                        clip.galley(pos2(x - half, y), galley, col);
+                    }
+                }
+                label_row += 1;
+            }
+        }
+    }
 }
