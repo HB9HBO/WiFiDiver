@@ -358,8 +358,8 @@ impl MonitorUi {
         });
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.sub, Sub::Channels, "Kanäle");
-            ui.selectable_value(&mut self.sub, Sub::Clients, format!("Clients ({n_sta})"));
             ui.selectable_value(&mut self.sub, Sub::Networks, format!("Netze ({n_net})"));
+            ui.selectable_value(&mut self.sub, Sub::Clients, format!("Clients ({n_sta})"));
             let ev = if n_alert > 0 {
                 RichText::new(format!("Ereignisse ({n_alert} auffällig)"))
                     .color(Color32::from_rgb(240, 110, 80))
