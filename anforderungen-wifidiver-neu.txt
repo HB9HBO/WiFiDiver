@@ -1,0 +1,39 @@
+Programmiersprache rust
+Beim entwickeln auf portabilität linux/mac/windows achten.
+Aufbau und funktionen von wifidiver müssen enthalten sein
+optimale gui variante auswählen, die genügend funktionen zu verfügung stellt
+Server (headless variante mit web-gui)
+
+
+wlan: interne oder externer adapter, monitor mode
+wifi störungen, potentielle probleme, hack versuche erkennen und anzeigen
+	kanalüberlappungen, überlastette kanäle etc....
+pakete aufzeichnen, abspielen und auswerten
+
+SDR: HackRF, USRP B210 clone, antsdr e310/pluto clone
+signal decoder und device adressen (mit SDR)
+	802.11 (wlan), 802.15.4, ant, isa100.11a, zigbree, thread, drohnen, bluetooth, ble..
+	andere bekannte signale im wifi sprektrum, esp-now etc.
+
+ist es möglich, dass ein sdr das spectrum erfasst und ein anderer die signale dekodiert? ist es überhaupt nötig?
+(iq)-daten aufzeichnen, auswerten und zusammen im wlan spektrum und wasserfall abspielen
+sdr wasserfall muss ausgeblendet werden können für einen betrieb ohne sdr
+
+zusatzfunktion in einem anderen reiter oder fenster oder zweiten programm (muss noch geklärt werden):
+Heatmapping für wifi erstellen grundriss karte einlesen, sich bewegen und angeben (mit der maus auf den plan klicken) auf welchem ort man steht.
+	es sollen dann auf layern 2.4,5,6GHz anhand der signalstärke auf der grundrisskarte angezeigt werden. 
+	es soll mit meheren stockwerken funktionieren
+
+ev. verbindung zu wlan controllern, wie cisco WLC um weitere informationen zu sammeln (nicht prioritär, vieleicht späterund ev. auch nur in der headless (server) variante. (muss noch genauer ausgearbeitet werden)
+	
+die einzelnen funktionen sollen abschaltbar sein, damit resoucen gespart werden können
+
+
+
+wo entwickeln, mac oder linux? linux wäre dieser computer, als mac habe ich ein macbook pro m3 (vor und nachteile)
+welcher sdr eignet sich am besten für die obigen dekodier und aufzeichnungs funktionen
+kann der ant(pluto)sdr in der momentanen konfiguration (iiod) so weiterverwendet werden?
+sdr treiber für osx,  über brew oder macports? können die direkt ins program eingebaut werden, wie sieht es lizenztechnisch dazu aus? (verkauf über Appstore?)
+
+
+
