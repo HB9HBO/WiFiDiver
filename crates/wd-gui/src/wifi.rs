@@ -81,6 +81,13 @@ const COLUMNS: [(SortCol, &str, f32); 13] = [
     (SortCol::Seen, "Zuletzt", 60.0),
 ];
 
+/// Reiter im unteren Bereich
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Networks,
+    Details,
+}
+
 /// Ereignis aus Tabelle oder Kanalgraph
 pub enum ApAction {
     Select(Option<Mac>),
@@ -92,6 +99,7 @@ pub struct Wifi {
     pub cfg: WifiSettings,
     pub aps: Vec<AccessPoint>,
     pub selected: Option<Mac>,
+    pub tab: Tab,
     pub status: String,
     pub error: String,
     /// Interface des letzten Scans
@@ -111,6 +119,7 @@ impl Wifi {
             cfg,
             aps: Vec::new(),
             selected: None,
+            tab: Tab::Networks,
             status: String::new(),
             error: String::new(),
             iface: String::new(),
@@ -281,9 +290,44 @@ impl Wifi {
     }
 
     /// Filterzeile und Tabelle
-    pub fn table_ui(&mut self, ui: &mut egui::Ui, band: Band) -> Option<ApAction> {
-        let mut action = None;
+    /// Unterer Bereich: Reiter „Netze“ (Tabelle) und „Details“
+    pub fn bottom_ui(&mut self, ui: &mut egui::Ui, band: Band) -> Option<ApAction> {
+        let sel_name = self
+            .selected
+            .and_then(|m| self.find(m))
+            .map(|a| a.display_ssid().to_string());
         ui.horizontal(|ui| {
+            ui.selectable_value(
+                &mut self.tab,
+                Tab::Networks,
+                egui::RichText::new("Netze").strong(),
+            );
+            let dl = match &sel_name {
+                Some(n) => format!("Details: {n}"),
+                None => "Details".into(),
+            };
+            ui.selectable_value(
+                &mut self.tab,
+                Tab::Details,
+                egui::RichText::new(dl).strong(),
+            )
+            .on_hover_text("AP in der Tabelle oder im Spektrum auswählen");
+            ui.separator();
+            if self.tab == Tab::Networks {
+                self.filter_row(ui, band);
+            }
+        });
+        match self.tab {
+            Tab::Networks => self.table_ui(ui, band),
+            Tab::Details => {
+                self.details_ui(ui);
+                None
+            }
+        }
+    }
+
+    fn filter_row(&mut self, ui: &mut egui::Ui, band: Band) {
+        {
             ui.add(
                 egui::TextEdit::singleline(&mut self.cfg.filter)
                     .hint_text("Filter: SSID, BSSID, Hersteller, Sicherheit, Kanal …")
@@ -305,7 +349,77 @@ impl Wifi {
             } else if !self.status.is_empty() {
                 ui.colored_label(Color32::from_rgb(224, 160, 64), &self.status);
             }
-        });
+        }
+    }
+
+    fn details_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(m) = self.selected else {
+            ui.add_space(8.0);
+            ui.weak("AP in der Tabelle oder im Spektrum auswählen, um Details zu sehen.");
+            return;
+        };
+        let Some(ap) = self.find(m) else {
+            ui.add_space(8.0);
+            ui.weak(format!("{m}: nicht mehr im Scan"));
+            return;
+        };
+        let sections = wd_core::wifi::details::ap_details(ap);
+        let raw = wd_core::wifi::details::raw_text(&ap.ies);
+        let title = format!("{}   ({})", ap.display_ssid(), ap.bssid);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.heading(title);
+                ui.add_space(4.0);
+                // Abschnitte auf Spalten verteilen (nach Zeilenzahl ausgeglichen)
+                let ncol = if ui.available_width() > 900.0 {
+                    3
+                } else if ui.available_width() > 560.0 {
+                    2
+                } else {
+                    1
+                };
+                let mut cols: Vec<Vec<&wd_core::wifi::details::Section>> = vec![Vec::new(); ncol];
+                let mut load = vec![0usize; ncol];
+                for sec in &sections {
+                    let k = (0..ncol).min_by_key(|&k| load[k]).unwrap_or(0);
+                    load[k] += sec.rows.len() + 2;
+                    cols[k].push(sec);
+                }
+                ui.columns(ncol, |uis| {
+                    for (k, col) in cols.iter().enumerate() {
+                        let ui = &mut uis[k];
+                        for sec in col {
+                            egui::Frame::group(ui.style()).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.strong(&sec.title);
+                                egui::Grid::new(("details", &sec.title))
+                                    .num_columns(2)
+                                    .spacing([12.0, 3.0])
+                                    .show(ui, |ui| {
+                                        for (k, v) in &sec.rows {
+                                            ui.weak(k);
+                                            ui.add(egui::Label::new(v).wrap().selectable(true));
+                                            ui.end_row();
+                                        }
+                                    });
+                            });
+                            ui.add_space(6.0);
+                        }
+                    }
+                });
+                if !raw.is_empty() {
+                    egui::CollapsingHeader::new("Rohdaten (Informationselemente)").show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(raw).monospace()).selectable(true),
+                        );
+                    });
+                }
+            });
+    }
+
+    fn table_ui(&mut self, ui: &mut egui::Ui, band: Band) -> Option<ApAction> {
+        let mut action = None;
         let rows = self.rows(band);
         let selected = self.selected;
         let mut sort_click = None;

@@ -58,6 +58,11 @@ Breite 20–320 MHz, Sicherheit inkl. WPA3/OWE/802.11r, PMF, Generation, Auslast
 AP-Tabelle unten (sortierbar per Klick auf den Spaltenkopf, Textfilter, nur aktuelles Band),
 AP-Kurven im Spektrum (Klick wählt aus), Doppelklick in der Tabelle: Band wechseln, Sweep-Bereich
 und Ansicht auf den Kanal des AP. Ohne WLAN-Adapter: Seitenleiste *WLAN → Quelle → Demo*.
+Reiter *Details* (unten): aufbereitete Angaben zum ausgewählten AP direkt aus den Beacon-Elementen –
+Funk/PHY (räumliche Ströme, geschätzte max. Rate, Raten, Beamforming, TWT, BSS-Color), Sendeleistung
+(TPC, 802.11d-Grenzwerte, 6-GHz-Leistungsklasse), Sicherheit (Cipher, AKM, PMF, RSNX/H2E, WPS),
+Roaming (802.11k/v/r) und Auslastung, Hersteller-IEs; Rohdaten aufklappbar.
+`--details BSSID` wählt beim Start einen AP und zeigt seine Details.
 
 Messlauf: `--seconds 15` gibt Bildrate, Zeit pro Bild und CPU-Last des Prozesses aus und beendet sich;
 mit `--screenshot bild.ppm` zusätzlich ein Bildschirmfoto.

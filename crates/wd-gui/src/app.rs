@@ -30,6 +30,8 @@ pub struct AppOptions {
     pub host: Option<String>,
     /// Skalierung der Oberfläche (1.0 = 100 %)
     pub scale: Option<f32>,
+    /// AP auswählen und Details zeigen (für Bildschirmfotos)
+    pub details: Option<String>,
     /// WLAN-Quelle: "demo" oder "system"
     pub wifi: Option<String>,
     /// Sweep-Bereich (MHz) für das Startband
@@ -163,6 +165,15 @@ impl WdApp {
             cfg,
             opts,
         };
+        if let Some(m) = app
+            .opts
+            .details
+            .as_deref()
+            .and_then(wd_core::wifi::Mac::parse)
+        {
+            app.wifi.selected = Some(m);
+            app.wifi.tab = crate::wifi::Tab::Details;
+        }
         app.apply_levels(app.cfg.levels_for(band));
         app.set_band(band);
         if running {
@@ -1188,7 +1199,7 @@ impl eframe::App for WdApp {
                     .resizable(true)
                     .default_size(self.cfg.table_height)
                     .size_range(80.0..=900.0)
-                    .show(ui, |ui| self.wifi.table_ui(ui, self.band));
+                    .show(ui, |ui| self.wifi.bottom_ui(ui, self.band));
                 self.cfg.table_height = tp.response.rect.height();
                 if let Some(a) = tp.inner {
                     self.ap_action(a);

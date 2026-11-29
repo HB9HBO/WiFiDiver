@@ -221,9 +221,183 @@ impl DemoWifi {
                 rrm: sp.generation >= 6,
                 btm: sp.generation >= 6,
                 ft: false,
-                ies: Vec::new(),
+                ies: demo_ies(sp, cch),
             });
         }
         out
+    }
+}
+
+fn ie(v: &mut Vec<u8>, id: u8, d: &[u8]) {
+    v.push(id);
+    v.push(d.len() as u8);
+    v.extend_from_slice(d);
+}
+
+/// Plausible Informationselemente für den Details-Tab
+fn demo_ies(sp: &Spec, center_ch: u32) -> Vec<u8> {
+    let mut v = Vec::new();
+    ie(&mut v, 0, sp.ssid.as_bytes());
+    if sp.band == Band::B2g4 {
+        ie(&mut v, 1, &[0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24]);
+        ie(&mut v, 50, &[0x30, 0x48, 0x60, 0x6c]);
+    } else {
+        ie(&mut v, 1, &[0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c]);
+    }
+    ie(&mut v, 3, &[sp.ch as u8]);
+    ie(&mut v, 5, &[0, 1, 0, 0]);
+    ie(
+        &mut v,
+        7,
+        &[b'C', b'H', b' ', 1, 13, 20, 36, 4, 23, 100, 11, 30],
+    );
+    let wpa3 = sp.security.contains("WPA3");
+    let akms: &[u8] = match sp.security {
+        "WPA2/WPA3-Personal" => &[2, 8],
+        "WPA3-Personal" => &[8],
+        "OWE" => &[18],
+        "WPA2-Enterprise" => &[1],
+        _ => &[2],
+    };
+    let mut rsn = vec![
+        1,
+        0,
+        0x00,
+        0x0f,
+        0xac,
+        4,
+        1,
+        0,
+        0x00,
+        0x0f,
+        0xac,
+        4,
+        akms.len() as u8,
+        0,
+    ];
+    for &a in akms {
+        rsn.extend_from_slice(&[0x00, 0x0f, 0xac, a]);
+    }
+    let caps: u16 = if wpa3 || sp.security == "OWE" {
+        0x00cc
+    } else {
+        0x000c
+    };
+    rsn.extend_from_slice(&caps.to_le_bytes());
+    ie(&mut v, 48, &rsn);
+    ie(&mut v, 11, &[4, 0, 60, 0x40, 0x00]);
+    let ht_streams: &[u8] = if sp.generation >= 5 {
+        &[0xff, 0xff, 0, 0]
+    } else {
+        &[0xff, 0, 0, 0]
+    };
+    let mut ht = vec![0x6f, 0x01, 0x17];
+    ht.extend_from_slice(ht_streams);
+    ht.extend_from_slice(&[0; 19]);
+    ie(&mut v, 45, &ht);
+    let sec_off = if sp.width >= 40 {
+        if sp.band == Band::B2g4 && sp.ch > 7 {
+            3
+        } else {
+            1
+        }
+    } else {
+        0
+    };
+    ie(
+        &mut v,
+        61,
+        &[
+            sp.ch as u8,
+            sec_off | if sp.width >= 40 { 4 } else { 0 },
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ],
+    );
+    ie(&mut v, 70, &[0x73, 0, 0, 0, 0]);
+    ie(
+        &mut v,
+        127,
+        &[
+            0x04,
+            0,
+            if sp.generation >= 6 { 0x08 } else { 0 },
+            0,
+            0,
+            0,
+            0,
+            0x40,
+        ],
+    );
+    if sp.generation >= 5 && sp.band != Band::B2g4 {
+        ie(
+            &mut v,
+            191,
+            &[0xb1, 0x79, 0x8b, 0x0f, 0xfa, 0xff, 0, 0, 0xfa, 0xff, 0, 0],
+        );
+        let w = if sp.width >= 80 { 1 } else { 0 };
+        ie(
+            &mut v,
+            192,
+            &[w, if w == 1 { center_ch as u8 } else { 0 }, 0, 0, 0],
+        );
+    }
+    if sp.generation >= 6 {
+        let mut he = vec![
+            35, 0x05, 0, 0x08, 0x12, 0, 0x10, 0x22, 0x20, 0x02, 0xc0, 0x0f, 0x03, 0x95, 0x18, 0,
+            0xcc, 0,
+        ];
+        he.extend_from_slice(&[0xfa, 0xff, 0xfa, 0xff]);
+        ie(&mut v, 255, &he);
+        ie(&mut v, 255, &[36, 0xf4, 0x01, 0, 0x17, 0xfc, 0xff]);
+    }
+    if sp.generation >= 7 {
+        ie(&mut v, 255, &[108, 0, 0, 0, 0, 0, 0, 0, 0]);
+    }
+    if wpa3 {
+        ie(&mut v, 244, &[0x20]);
+    }
+    ie(
+        &mut v,
+        221,
+        &[
+            0x00, 0x50, 0xf2, 0x02, 0x01, 0x01, 0x80, 0x00, 0x03, 0xa4, 0x00, 0x00, 0x27, 0xa4,
+            0x00, 0x00, 0x42, 0x43, 0x5e, 0x00, 0x62, 0x32, 0x2f, 0x00,
+        ],
+    );
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wifi::ies::BeaconInfo;
+
+    #[test]
+    fn demo_ies_match_fields() {
+        for ap in DemoWifi::default().scan() {
+            let i = BeaconInfo::parse(&ap.ies);
+            assert_eq!(i.ssid.as_deref(), Some(ap.ssid.as_str()));
+            assert_eq!(i.security(true), ap.security, "{}", ap.ssid);
+            assert_eq!(i.primary, Some(ap.channel()));
+        }
     }
 }

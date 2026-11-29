@@ -38,6 +38,11 @@ pub enum Akm {
 }
 
 impl Akm {
+    /// AKM-Suite (4 Byte) aus dem RSN-Element
+    pub fn from_suite_pub(s: &[u8]) -> Akm {
+        Self::from_suite(s)
+    }
+
     fn from_suite(s: &[u8]) -> Akm {
         if s.len() != 4 || s[..3] != [0x00, 0x0f, 0xac] {
             return Akm::Vendor;

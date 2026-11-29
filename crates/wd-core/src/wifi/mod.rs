@@ -3,6 +3,7 @@
 
 pub mod ap;
 pub mod demo;
+pub mod details;
 pub mod ies;
 
 pub use ap::{AccessPoint, Mac};
