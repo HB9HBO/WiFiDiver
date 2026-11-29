@@ -1,13 +1,15 @@
-use eframe::egui::{Rect, Response, Ui};
+use eframe::egui::{Color32, Painter, Rect, Response, Stroke, StrokeKind, Ui};
 use wd_core::Band;
 
-/// Sichtbarer Frequenzbereich, gemeinsam für Spektrum und Wasserfall (Zoom/Pan synchron).
+/// Sichtbarer Frequenzbereich, gemeinsam für Spektrum und Wasserfall (Zoom synchron).
 #[derive(Clone, Copy, Debug)]
 pub struct FreqView {
     pub lo: f64,
     pub hi: f64,
     pub full_lo: f64,
     pub full_hi: f64,
+    /// Bereich, der gerade mit der Maus markiert wird (Start, aktuell) in MHz
+    drag: Option<(f64, f64)>,
 }
 
 impl FreqView {
@@ -22,6 +24,7 @@ impl FreqView {
             hi,
             full_lo: lo,
             full_hi: hi,
+            drag: None,
         }
     }
 
@@ -76,19 +79,56 @@ impl FreqView {
         }
     }
 
-    /// Maus auf einer Fläche auswerten: Rad = Zoom, Ziehen = Verschieben, Doppelklick = alles.
+    /// Auf `lo..hi` zoomen (mindestens [`Self::MIN_SPAN`], innerhalb der Grenzen)
+    pub fn zoom_to(&mut self, lo: f64, hi: f64) {
+        let (lo, hi) = (lo.min(hi), lo.max(hi));
+        let span = (hi - lo)
+            .max(Self::MIN_SPAN)
+            .min(self.full_hi - self.full_lo + 2.0 * Self::MARGIN);
+        let c = (lo + hi) / 2.0;
+        self.lo = c - span / 2.0;
+        self.hi = c + span / 2.0;
+        self.clamp();
+    }
+
+    /// Maus auf einer Fläche auswerten: Ziehen = Bereich markieren und darauf zoomen,
+    /// Rad = Zoom, waagrechtes Scrollen (Touchpad) = Verschieben, Doppelklick = ganzes Band.
     /// Gibt `true` zurück, wenn sich der Ausschnitt geändert hat.
     pub fn interact(&mut self, ui: &Ui, resp: &Response, rect: Rect) -> bool {
         let before = (self.lo, self.hi);
         if resp.double_clicked() {
             self.reset();
         }
-        if resp.dragged() {
-            let dx = resp.drag_delta().x;
-            self.pan(-(dx / rect.width()) as f64 * self.span());
+        let f_at = |v: &Self, x: f32| v.f_of(x.clamp(rect.left(), rect.right()), rect);
+        if resp.drag_started()
+            && let Some(p) = resp.interact_pointer_pos()
+        {
+            let f = f_at(self, p.x);
+            self.drag = Some((f, f));
+        }
+        if resp.dragged()
+            && let Some(p) = resp.interact_pointer_pos()
+        {
+            let f = f_at(self, p.x);
+            if let Some(d) = self.drag.as_mut() {
+                d.1 = f;
+            }
+        }
+        if resp.drag_stopped()
+            && let Some((a, b)) = self.drag.take()
+        {
+            // sehr kleine Bewegung = kein Zoom (versehentliches Ziehen beim Klicken)
+            if (self.x_of(a, rect) - self.x_of(b, rect)).abs() >= 6.0 {
+                self.zoom_to(a, b);
+            }
         }
         if let Some(pos) = resp.hover_pos() {
-            let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let (scroll_x, scroll) =
+                ui.input(|i| (i.smooth_scroll_delta.x, i.smooth_scroll_delta.y));
+            if scroll_x != 0.0 {
+                self.pan(-(scroll_x / rect.width()) as f64 * self.span());
+            }
+            let zoom = ui.input(|i| i.zoom_delta());
             let mut factor = (-scroll as f64 / 200.0).exp();
             if zoom != 1.0 {
                 factor /= zoom as f64;
@@ -98,6 +138,22 @@ impl FreqView {
             }
         }
         before != (self.lo, self.hi)
+    }
+}
+
+impl FreqView {
+    /// Markierten Bereich (während des Ziehens) hervorheben
+    pub fn paint_drag(&self, painter: &Painter, rect: Rect) {
+        let Some((a, b)) = self.drag else { return };
+        let (x0, x1) = (self.x_of(a.min(b), rect), self.x_of(a.max(b), rect));
+        let r = Rect::from_x_y_ranges(x0.max(rect.left())..=x1.min(rect.right()), rect.y_range());
+        painter.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(120, 170, 255, 40));
+        painter.rect_stroke(
+            r,
+            0.0,
+            Stroke::new(1.0, Color32::from_rgb(120, 170, 255)),
+            StrokeKind::Inside,
+        );
     }
 }
 
@@ -121,6 +177,17 @@ mod tests {
         assert_eq!(v.lo, 2380.0);
         v.zoom(10.0, 2450.0);
         assert_eq!((v.lo, v.hi), (2380.0, 2520.0));
+    }
+
+    #[test]
+    fn zoom_to_range() {
+        let mut v = FreqView::new(2400.0, 2500.0);
+        v.zoom_to(2450.0, 2430.0);
+        assert_eq!((v.lo, v.hi), (2430.0, 2450.0));
+        v.zoom_to(2440.0, 2440.5); // kleiner als MIN_SPAN
+        assert_eq!((v.lo, v.hi), (2439.25, 2441.25));
+        v.zoom_to(2370.0, 2420.0); // unten begrenzt (Band − 20 MHz)
+        assert_eq!((v.lo, v.hi), (2380.0, 2430.0));
     }
 
     #[test]

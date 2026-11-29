@@ -39,7 +39,7 @@ gehen bei Änderung sofort an das Gerät – nur die geänderten Werte; Adresse,
 nächsten Start. *Auto-Pegel* setzt die
 Wasserfallfarben und den Spektrumbereich (geschieht auch automatisch nach dem Start); eine neue
 Farbskala gilt auch für die schon gezeichneten Zeilen.
-Mausrad = Zoom, Ziehen = Verschieben, Doppelklick = ganzes Band.
+Ziehen = Bereich markieren und darauf zoomen, Mausrad = Zoom, waagrecht scrollen (Touchpad) = verschieben, Doppelklick = ganzes Band.
 
 HackRF One: braucht das Programm `hackrf_sweep` (Paket `hackrf`). Bricht es ab (USB-Fehler) oder
 liefert es 3 s keine Daten, wird es neu gestartet. Geänderte Parameter starten es nach kurzer Pause neu.

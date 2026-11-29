@@ -12,9 +12,6 @@ use wd_core::wifi::{AccessPoint, Mac, demo::DemoWifi};
 use crate::spectrum::Spectrum;
 use crate::view::FreqView;
 
-/// Untergrenze der AP-Kurven (dBm)
-const FLOOR: f32 = -100.0;
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WifiSettings {
@@ -466,12 +463,15 @@ impl Wifi {
             let sel = Some(ap.bssid) == self.selected;
             let col = ap_color(&ap.bssid);
             let n = 48;
+            let bottom = rect.bottom();
+            let top = sp.y_of(ap.signal_dbm, rect);
             let mut pts: Vec<Pos2> = (0..=n)
                 .map(|k| {
                     let u = -1.0 + 2.0 * k as f64 / n as f64;
                     let f = ap.center + u * ap.width as f64 / 2.0;
-                    let db = FLOOR + (ap.signal_dbm - FLOOR) * (1.0 - (u as f32).powi(8));
-                    pos2(view.x_of(f, rect), sp.y_of(db, rect))
+                    // Fuss immer am unteren Rand, Spitze beim Signalpegel
+                    let y = bottom + (top - bottom) * (1.0 - (u as f32).powi(8));
+                    pos2(view.x_of(f, rect), y)
                 })
                 .collect();
             let fill_a = if sel {
@@ -482,7 +482,7 @@ impl Wifi {
                 45
             };
             // Füllung als Streifen (die Kurve ist nicht konvex)
-            let base = sp.y_of(FLOOR, rect);
+            let base = bottom;
             let fill = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), fill_a);
             let mut mesh = egui::Mesh::default();
             for w in pts.windows(2) {

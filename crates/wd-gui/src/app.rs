@@ -976,6 +976,7 @@ impl WdApp {
         shade_outside(&painter, rect, &self.view, &self.grid);
         self.wifi
             .paint_curves(&painter, rect, &self.view, &self.spectrum, self.band);
+        self.view.paint_drag(&painter, rect);
         if resp.clicked()
             && let Some(pos) = resp.interact_pointer_pos()
         {
@@ -1007,6 +1008,7 @@ impl WdApp {
             ui.allocate_painter(vec2(avail.x, axis_h), Sense::click_and_drag());
         self.view.interact(ui, &resp_ax, resp_ax.rect);
         spectrum::paint_freq_axis(&painter_ax, resp_ax.rect, &self.view, self.band);
+        self.view.paint_drag(&painter_ax, resp_ax.rect);
 
         // Wasserfall
         if show_wf {
@@ -1018,6 +1020,7 @@ impl WdApp {
             self.waterfall.paint(&ctx, &painter_w, rect, &self.view);
             self.wifi
                 .paint_selection(&painter_w, rect, &self.view, self.band);
+            self.view.paint_drag(&painter_w, rect);
             if let Some(pos) = resp_w.hover_pos() {
                 let f = self.view.f_of(pos.x, rect);
                 let mut txt = spectrum::hover_text(self.band, f, None);
