@@ -2603,8 +2603,16 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wd-core",
+ "wd-sdr",
  "web-sys",
  "web-time",
+]
+
+[[package]]
+name = "wd-sdr"
+version = "0.1.0"
+dependencies = [
+ "wd-core",
 ]
 
 [[package]]

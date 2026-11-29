@@ -341,7 +341,23 @@ Browser), um CPU-Last und Bildrate auf dem älteren Notebook zu bestätigen.
 Prototyp (2026-11-29, Ryzen 7 3700X, Demo 2.4 GHz, 25 Bilder/s, Wasserfall an): 0.26 ms pro Bild für die
 Oberfläche, ~2–3 % CPU für den ganzen Prozess (glow und wgpu gleich). Zum Vergleich die Python-Version
 mit Demo-Daten: ~14 % (dort mit AP-Tabelle und WLAN-Demo, nicht ganz vergleichbar). Im Browser (WebGL)
-läuft derselbe Code; WASM 3.9 MB, komprimiert 1.5 MB. Messung auf dem i7-7500U steht noch aus.
+läuft derselbe Code; WASM 3.9 MB, komprimiert 1.5 MB.
+
+Bezugsgerät i7-7500U (Messlauf, CPU-Mittel inkl. Start):
+
+| Einstellung | Bilder/s | Oberfläche | Demo-Daten | Prozess-CPU |
+|---|---|---|---|---|
+| Energiesparen, glow, 25 Bilder/s | 24.0 | 1.64 ms | 0.25 ms | 15.4 % |
+| Leistung, glow, 25 Bilder/s | 24.8 | 0.36 ms | 0.05 ms | 5.1 % |
+| Leistung, wgpu, 25 Bilder/s | 24.7 | 0.35 ms | 0.05 ms | 5.2 % |
+| Leistung, glow, 10 Bilder/s | 10.2 | 0.43 ms | 0.11 ms | 2.5 % |
+
+Folgerungen: Ziel (< 20 %) erreicht; glow und wgpu gleichwertig; Energiesparmodus taktet herunter
+(gleiche Arbeit, höhere Prozentwerte). Die Bildrate wirkt fast linear auf die CPU-Last → bleibt
+einstellbar.
+
+E310-Backend (2026-11-29, echter E310, Ryzen 7 3700X, 25 Bilder/s): 2.4 GHz 25 Sweeps/s (Begrenzung
+`max_rate`), 5 GHz 9 Sweeps/s, Prozess ~3 % CPU, Oberfläche 0.33 ms/Bild, Daten 0.06 ms/Bild.
 
 ## 15. Entscheidungen
 

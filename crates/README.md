@@ -1,11 +1,12 @@
 # WifiDiver in Rust (in Arbeit)
 
-Neubau nach `anforderungen-wifidiver-neu.md`. Stand: **M1, erster Schritt** – Prototyp mit
-Spektrum und Wasserfall aus Demo-Daten, nativ und im Browser.
+Neubau nach `anforderungen-wifidiver-neu.md`. Stand: **M1** – Spektrum und Wasserfall
+aus Demo-Daten oder vom E310 über das Netz; nativ und (nur Demo) im Browser.
 
 | Crate | Inhalt |
 |---|---|
-| `wd-core` | Datenmodell (Sweep, Anzeigeraster, Bänder), Demo-SDR; ohne Oberfläche, läuft auch als WebAssembly |
+| `wd-core` | Datenmodell (Sweep, Anzeigeraster, Bänder), Demo-SDR, Protokoll von `e310d`; ohne Oberfläche, läuft auch als WebAssembly |
+| `wd-sdr` | SDR-Quellen mit Threads/Netzwerk (nur nativ): E310 über `e310d` (helper/e310) |
 | `wd-gui` | Oberfläche mit egui: Spektrum (Live gefüllt, Mittelwert, Peak-Hold), Frequenzachse mit Kanälen, Wasserfall als Ringpuffer-Textur, Zoom/Pan synchron |
 
 Voraussetzung: Rust ab 1.95 (über rustup; das Debian-Paket ist zu alt).
@@ -16,7 +17,13 @@ Voraussetzung: Rust ab 1.95 (über rustup; das Debian-Paket ist zu alt).
 cargo run --release -p wd-gui -- --band 5
 ```
 
-Optionen: `--renderer glow|wgpu`, `--fps N`, `--rate SWEEPS/S`, `--band 2.4|5|6`.
+Optionen: `--renderer glow|wgpu`, `--fps N`, `--rate SWEEPS/S` (Demo), `--band 2.4|5|6`,
+`--source demo|e310`, `--host ADRESSE` (E310, Standard 192.168.10.11).
+
+E310: `e310d` muss auf dem Gerät laufen (siehe Haupt-README, *E310 über das Netz*). In der Oberfläche
+*E310 (Netz)* wählen, Adresse eintragen, *Start*. Gain ist live einstellbar. *Auto-Pegel* setzt die
+Wasserfallfarben und den Spektrumbereich (geschieht auch automatisch nach dem Start); eine neue
+Farbskala gilt auch für die schon gezeichneten Zeilen.
 Mausrad = Zoom, Ziehen = Verschieben, Doppelklick = ganzes Band.
 
 Messlauf: `--seconds 15` gibt Bildrate, Zeit pro Bild und CPU-Last des Prozesses aus und beendet sich;

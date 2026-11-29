@@ -1,5 +1,7 @@
 //! Wasserfall als Ringpuffer-Textur: pro Zeile wird nur diese eine Zeile zur GPU geschickt,
 //! verschoben wird über die Texturkoordinaten (Wrap-Modus „Repeat“), nicht durch Kopieren.
+//! Die Pegelwerte werden zusätzlich behalten, damit eine neue Farbskala (Auto-Pegel, min/max)
+//! auch für die schon gezeichneten Zeilen gilt.
 
 use eframe::egui::{
     Color32, ColorImage, Context, Mesh, Painter, Pos2, Rect, TextureFilter, TextureHandle,
@@ -22,6 +24,12 @@ pub struct Waterfall {
     rows: usize,
     /// Zeile, in die als Nächstes geschrieben wird (neueste liegt bei head + 1)
     head: usize,
+    /// Zeitpunkt jeder Zeile (NaN = leer)
+    times: Vec<f64>,
+    /// Pegel aller Zeilen (rows × n), für das Umfärben
+    values: Vec<f32>,
+    /// Pegelbereich, mit dem die Textur gefärbt ist
+    colored: (f32, f32),
     lut: [Color32; 256],
     pub lo_db: f32,
     pub hi_db: f32,
@@ -34,6 +42,9 @@ impl Waterfall {
             grid,
             rows,
             head: 0,
+            times: vec![f64::NAN; rows],
+            values: vec![f32::NAN; rows * grid.n],
+            colored: (-100.0, -40.0),
             lut: colormap(),
             lo_db: -100.0,
             hi_db: -40.0,
@@ -48,11 +59,45 @@ impl Waterfall {
         self.rows
     }
 
+    /// Zeitpunkt der Zeile an der relativen Höhe `frac` (0 = oben = neueste)
+    pub fn row_time(&self, frac: f32) -> Option<f64> {
+        let k = (frac.clamp(0.0, 0.9999) * self.rows as f32) as usize;
+        let t = self.times[(self.head + 1 + k) % self.rows];
+        (!t.is_nan()).then_some(t)
+    }
+
     /// Neues Raster (anderes Band oder anderer Sweep-Bereich): Inhalt verwerfen.
     pub fn reset(&mut self, grid: Grid) {
         self.grid = grid;
         self.tex = None;
         self.head = 0;
+        self.times.fill(f64::NAN);
+        self.values.clear();
+        self.values.resize(self.rows * grid.n, f32::NAN);
+    }
+
+    fn color_row(&self, values: &[f32], out: &mut Vec<Color32>) {
+        let scale = 255.0 / (self.hi_db - self.lo_db).max(1.0);
+        let lo = self.lo_db;
+        out.extend(values.iter().map(|&v| {
+            if v.is_nan() {
+                Color32::BLACK
+            } else {
+                self.lut[((v - lo) * scale).clamp(0.0, 255.0) as usize]
+            }
+        }));
+    }
+
+    /// Ganze Textur mit dem aktuellen Pegelbereich neu färben
+    fn recolor(&mut self, ctx: &Context) {
+        let (w, h) = (self.grid.n, self.rows);
+        let mut pixels = Vec::with_capacity(w * h);
+        for r in 0..h {
+            self.color_row(&self.values[r * w..(r + 1) * w], &mut pixels);
+        }
+        self.colored = (self.lo_db, self.hi_db);
+        self.texture(ctx)
+            .set(ColorImage::new([w, h], pixels), OPTIONS);
     }
 
     fn texture(&mut self, ctx: &Context) -> &mut TextureHandle {
@@ -67,22 +112,19 @@ impl Waterfall {
     }
 
     /// Eine Zeile (Werte auf dem Raster, `NaN` = keine Daten) oben anfügen.
-    pub fn push(&mut self, ctx: &Context, values: &[f32]) {
+    pub fn push(&mut self, ctx: &Context, values: &[f32], time: f64) {
         debug_assert_eq!(values.len(), self.grid.n);
-        let scale = 255.0 / (self.hi_db - self.lo_db).max(1.0);
-        let lo = self.lo_db;
-        let pixels: Vec<Color32> = values
-            .iter()
-            .map(|&v| {
-                if v.is_nan() {
-                    Color32::BLACK
-                } else {
-                    self.lut[((v - lo) * scale).clamp(0.0, 255.0) as usize]
-                }
-            })
-            .collect();
-        let row = self.head;
         let w = self.grid.n;
+        let row = self.head;
+        self.times[row] = time;
+        self.values[row * w..(row + 1) * w].copy_from_slice(values);
+        if self.colored != (self.lo_db, self.hi_db) {
+            self.recolor(ctx); // enthält die neue Zeile schon
+            self.head = (self.head + self.rows - 1) % self.rows;
+            return;
+        }
+        let mut pixels = Vec::with_capacity(w);
+        self.color_row(values, &mut pixels);
         self.texture(ctx)
             .set_partial([0, row], ColorImage::new([w, 1], pixels), OPTIONS);
         self.head = (self.head + self.rows - 1) % self.rows;
@@ -91,6 +133,9 @@ impl Waterfall {
     /// Zeichnen; der sichtbare Frequenzbereich kommt aus `view`.
     pub fn paint(&mut self, ctx: &Context, painter: &Painter, rect: Rect, view: &FreqView) {
         painter.rect_filled(rect, 0.0, Color32::BLACK);
+        if self.colored != (self.lo_db, self.hi_db) {
+            self.recolor(ctx);
+        }
         let g = self.grid;
         // Überlappung von Raster und Ansicht
         let f_lo = view.lo.max(g.lo_mhz);

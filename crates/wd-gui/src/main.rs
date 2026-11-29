@@ -3,7 +3,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     use wd_core::Band;
-    use wd_gui::{AppOptions, WdApp};
+    use wd_gui::{AppOptions, WdApp, source::SourceKind};
 
     let mut opts = AppOptions::default();
     let mut renderer = eframe::Renderer::Glow;
@@ -21,6 +21,13 @@ fn main() -> eframe::Result {
             "--rate" => opts.sweep_rate = val().parse().unwrap_or(25.0),
             "--seconds" => opts.bench_seconds = val().parse().ok(),
             "--screenshot" => opts.screenshot = Some(val()),
+            "--source" => {
+                opts.source = match val().to_lowercase().as_str() {
+                    "e310" => SourceKind::E310,
+                    _ => SourceKind::Demo,
+                }
+            }
+            "--host" => opts.host = val(),
             "--band" => {
                 opts.band = match val().as_str() {
                     "5" => Band::B5g,
@@ -30,7 +37,7 @@ fn main() -> eframe::Result {
             }
             "-h" | "--help" => {
                 println!(
-                    "wifidiver [--renderer glow|wgpu] [--fps N] [--rate SWEEPS/S] [--band 2.4|5|6] [--seconds N [--screenshot DATEI.ppm]]\n\
+                    "wifidiver [--renderer glow|wgpu] [--fps N] [--rate SWEEPS/S] [--band 2.4|5|6] [--source demo|e310] [--host ADRESSE] [--seconds N [--screenshot DATEI.ppm]]\n\
                      --seconds: Messlauf, gibt Bildrate und CPU-Last aus und beendet sich"
                 );
                 return Ok(());

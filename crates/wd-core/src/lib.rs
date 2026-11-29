@@ -4,6 +4,7 @@
 
 pub mod band;
 pub mod demo;
+pub mod e310;
 pub mod grid;
 pub mod rng;
 pub mod sweep;
