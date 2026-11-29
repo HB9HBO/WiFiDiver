@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/wd-core", "crates/wd-sdr", "crates/wd-gui"]
+members = ["crates/wd-core", "crates/wd-sdr", "crates/wd-wifi", "crates/wd-gui"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,7 @@ repository = "https://github.com/HB9HBO/WiFiDiver"
 [workspace.dependencies]
 wd-core = { path = "crates/wd-core", features = ["serde"] }
 wd-sdr = { path = "crates/wd-sdr" }
+wd-wifi = { path = "crates/wd-wifi" }
 eframe = { version = "0.37", default-features = false }
 egui = "0.37"
 web-time = "1"

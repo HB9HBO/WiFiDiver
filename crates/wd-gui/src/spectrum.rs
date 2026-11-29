@@ -43,7 +43,7 @@ impl Default for Spectrum {
 }
 
 impl Spectrum {
-    fn y_of(&self, db: f32, rect: Rect) -> f32 {
+    pub fn y_of(&self, db: f32, rect: Rect) -> f32 {
         let t = (db - self.lo_db) / (self.hi_db - self.lo_db);
         rect.bottom() - t.clamp(0.0, 1.0) * rect.height()
     }

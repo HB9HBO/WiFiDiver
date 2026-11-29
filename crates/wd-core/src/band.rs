@@ -36,8 +36,70 @@ impl Band {
             Band::B2g4 if ch == 14 => 2484.0,
             Band::B2g4 => 2407.0 + 5.0 * ch as f64,
             Band::B5g => 5000.0 + 5.0 * ch as f64,
+            Band::B6g if ch == 2 => 5935.0,
             Band::B6g => 5950.0 + 5.0 * ch as f64,
         }
+    }
+
+    /// Band einer Frequenz (MHz)
+    pub fn of_freq(f: f64) -> Option<Band> {
+        if (2400.0..=2500.0).contains(&f) {
+            Some(Band::B2g4)
+        } else if (5150.0..=5925.0).contains(&f) {
+            Some(Band::B5g)
+        } else if f > 5925.0 && f <= 7125.0 {
+            Some(Band::B6g)
+        } else {
+            None
+        }
+    }
+
+    /// Kanalnummer einer Frequenz (MHz) in diesem Band
+    pub fn freq_channel(self, f: f64) -> u32 {
+        let f = f.round() as i64;
+        let ch = match self {
+            Band::B2g4 if f == 2484 => 14,
+            Band::B2g4 => (f - 2407) / 5,
+            Band::B5g => (f - 5000) / 5,
+            Band::B6g if f == 5935 => 2,
+            Band::B6g => (f - 5950) / 5,
+        };
+        ch.max(0) as u32
+    }
+
+    /// Mittenkanal nach dem Standardraster schätzen, wenn der Beacon ihn nicht nennt.
+    /// `ht_above`: Lage des zweiten Kanals bei 40 MHz im 2.4-GHz-Band (None = unbekannt).
+    pub fn standard_center_channel(self, primary: u32, width: u32, ht_above: Option<bool>) -> u32 {
+        if width <= 20 {
+            return primary;
+        }
+        if self == Band::B2g4 {
+            let above = ht_above.unwrap_or(primary <= 7);
+            return if above {
+                primary + 2
+            } else {
+                primary.saturating_sub(2)
+            };
+        }
+        let n = width / 20; // 20-MHz-Teilkanäle
+        let block = 4 * n;
+        let base = match self {
+            Band::B6g => 1,
+            _ if primary >= 149 => 149,
+            _ => 36,
+        };
+        let start = base + (primary.saturating_sub(base) / block) * block;
+        start + 2 * (n - 1)
+    }
+
+    /// 5-GHz-Kanal mit DFS (UNII-2/2e)
+    pub fn is_dfs(self, ch: u32) -> bool {
+        self == Band::B5g && ((52..=64).contains(&ch) || (100..=144).contains(&ch))
+    }
+
+    /// 6-GHz Preferred Scanning Channel (5, 21, 37, …)
+    pub fn is_psc(self, ch: u32) -> bool {
+        self == Band::B6g && ch >= 5 && (ch - 5).is_multiple_of(16)
     }
 
     /// Sweep-Bereich auf das Band begrenzen; schmaler als [`MIN_SPAN_MHZ`] → um die Mitte aufweiten,
@@ -108,6 +170,26 @@ mod tests {
         assert_eq!(Band::B2g4.channel_freq(14), 2484.0);
         assert_eq!(Band::B5g.channel_freq(36), 5180.0);
         assert_eq!(Band::B6g.channel_freq(5), 5975.0);
+    }
+
+    #[test]
+    fn channels_and_centers() {
+        assert_eq!(Band::of_freq(2437.0), Some(Band::B2g4));
+        assert_eq!(Band::of_freq(5180.0), Some(Band::B5g));
+        assert_eq!(Band::of_freq(6115.0), Some(Band::B6g));
+        assert_eq!(Band::B2g4.freq_channel(2484.0), 14);
+        assert_eq!(Band::B5g.freq_channel(5500.0), 100);
+        assert_eq!(Band::B6g.freq_channel(5935.0), 2);
+        assert_eq!(Band::B6g.channel_freq(2), 5935.0);
+        // 80 MHz ab Kanal 36 → Mitte 42; 160 MHz ab 100 → 114; 6 GHz 320 MHz ab 37 → 31
+        assert_eq!(Band::B5g.standard_center_channel(40, 80, None), 42);
+        assert_eq!(Band::B5g.standard_center_channel(108, 160, None), 114);
+        assert_eq!(Band::B5g.standard_center_channel(157, 80, None), 155);
+        assert_eq!(Band::B6g.standard_center_channel(37, 160, None), 47);
+        assert_eq!(Band::B2g4.standard_center_channel(11, 40, None), 9);
+        assert_eq!(Band::B2g4.standard_center_channel(1, 40, Some(true)), 3);
+        assert!(Band::B5g.is_dfs(100) && !Band::B5g.is_dfs(36));
+        assert!(Band::B6g.is_psc(37) && !Band::B6g.is_psc(33));
     }
 
     #[test]

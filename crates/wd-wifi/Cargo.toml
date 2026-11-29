@@ -1,0 +1,13 @@
+[package]
+name = "wd-wifi"
+description = "WifiDiver: WLAN-Scan (Linux: nl80211), Herstellerdatenbank"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+wd-core.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

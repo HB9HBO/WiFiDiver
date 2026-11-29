@@ -14,11 +14,13 @@ path = "src/main.rs"
 wd-core.workspace = true
 web-time.workspace = true
 serde.workspace = true
+egui_extras = { version = "0.37", default-features = false }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 eframe = { workspace = true, features = ["default_fonts", "glow", "wgpu", "wayland", "x11", "persistence"] }
 libc = "0.2"
 wd-sdr.workspace = true
+wd-wifi.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 eframe = { workspace = true, features = ["default_fonts", "glow", "persistence"] }

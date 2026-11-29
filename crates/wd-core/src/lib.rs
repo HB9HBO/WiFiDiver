@@ -11,6 +11,7 @@ pub mod rng;
 pub mod stepped;
 pub mod sweep;
 pub mod uhd;
+pub mod wifi;
 
 pub use band::Band;
 pub use grid::Grid;

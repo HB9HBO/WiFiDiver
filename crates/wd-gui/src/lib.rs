@@ -6,5 +6,6 @@ pub mod source;
 pub mod spectrum;
 pub mod view;
 pub mod waterfall;
+pub mod wifi;
 
 pub use app::{AppOptions, WdApp};

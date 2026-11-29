@@ -1,0 +1,588 @@
+//! WLAN in der Oberfläche: Scan-Quelle (Demo überall, System-Scan nativ), AP-Tabelle,
+//! AP-Kurven im Spektrum, Auswahl.
+
+use eframe::egui::{
+    self, Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, pos2,
+};
+use egui_extras::{Column, TableBuilder};
+use serde::{Deserialize, Serialize};
+use wd_core::Band;
+use wd_core::wifi::{AccessPoint, Mac, demo::DemoWifi};
+
+use crate::spectrum::Spectrum;
+use crate::view::FreqView;
+
+/// Untergrenze der AP-Kurven (dBm)
+const FLOOR: f32 = -100.0;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WifiSettings {
+    /// "demo" oder "system"
+    pub source: String,
+    /// leer = automatisch
+    pub iface: String,
+    pub interval_s: f32,
+    pub paused: bool,
+    pub filter: String,
+    pub only_band: bool,
+    pub show_curves: bool,
+    pub sort: SortCol,
+    pub sort_desc: bool,
+}
+
+impl Default for WifiSettings {
+    fn default() -> Self {
+        Self {
+            source: if cfg!(target_arch = "wasm32") {
+                "demo".into()
+            } else {
+                "system".into()
+            },
+            iface: String::new(),
+            interval_s: 3.0,
+            paused: false,
+            filter: String::new(),
+            only_band: false,
+            show_curves: true,
+            sort: SortCol::Signal,
+            sort_desc: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SortCol {
+    Ssid,
+    Bssid,
+    Vendor,
+    Band,
+    Channel,
+    Width,
+    Center,
+    Signal,
+    Security,
+    Generation,
+    Utilization,
+    Stations,
+    Seen,
+}
+
+const COLUMNS: [(SortCol, &str, f32); 13] = [
+    (SortCol::Ssid, "SSID", 160.0),
+    (SortCol::Bssid, "BSSID", 145.0),
+    (SortCol::Vendor, "Hersteller", 150.0),
+    (SortCol::Band, "Band", 55.0),
+    (SortCol::Channel, "Kanal", 55.0),
+    (SortCol::Width, "Breite", 55.0),
+    (SortCol::Center, "Mitte", 60.0),
+    (SortCol::Signal, "Signal", 70.0),
+    (SortCol::Security, "Sicherheit", 190.0),
+    (SortCol::Generation, "Generation", 75.0),
+    (SortCol::Utilization, "Auslastung", 75.0),
+    (SortCol::Stations, "Clients", 55.0),
+    (SortCol::Seen, "Zuletzt", 60.0),
+];
+
+/// Ereignis aus Tabelle oder Kanalgraph
+pub enum ApAction {
+    Select(Option<Mac>),
+    /// Doppelklick: Band wechseln und auf den Kanal zoomen
+    Zoom(Mac),
+}
+
+pub struct Wifi {
+    pub cfg: WifiSettings,
+    pub aps: Vec<AccessPoint>,
+    pub selected: Option<Mac>,
+    pub status: String,
+    pub error: String,
+    /// Interface des letzten Scans
+    pub iface: String,
+    pub scans: u64,
+    demo: DemoWifi,
+    next_demo: f64,
+    #[cfg(not(target_arch = "wasm32"))]
+    scanner: Option<wd_wifi::WifiScanner>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub ifaces: Vec<wd_wifi::IfaceInfo>,
+}
+
+impl Wifi {
+    pub fn new(cfg: WifiSettings) -> Self {
+        let mut w = Self {
+            cfg,
+            aps: Vec::new(),
+            selected: None,
+            status: String::new(),
+            error: String::new(),
+            iface: String::new(),
+            scans: 0,
+            demo: DemoWifi::default(),
+            next_demo: 0.0,
+            #[cfg(not(target_arch = "wasm32"))]
+            scanner: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            ifaces: Vec::new(),
+        };
+        w.restart();
+        w
+    }
+
+    pub fn is_demo(&self) -> bool {
+        cfg!(target_arch = "wasm32") || self.cfg.source != "system"
+    }
+
+    /// Quelle (neu) starten, z.B. nach einem Wechsel
+    pub fn restart(&mut self) {
+        self.aps.clear();
+        self.status.clear();
+        self.error.clear();
+        self.next_demo = 0.0;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.scanner = None;
+            self.ifaces = wd_wifi::interfaces();
+            if !self.is_demo() {
+                self.scanner = Some(wd_wifi::WifiScanner::start(
+                    &self.cfg.iface,
+                    self.cfg.interval_s,
+                    self.cfg.paused,
+                ));
+            }
+        }
+    }
+
+    pub fn set_paused(&mut self, p: bool) {
+        self.cfg.paused = p;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(s) = &self.scanner {
+            s.set_paused(p);
+        }
+    }
+
+    pub fn set_interval(&mut self, s: f32) {
+        self.cfg.interval_s = s;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(sc) = &self.scanner {
+            sc.set_interval(s);
+        }
+    }
+
+    pub fn set_iface(&mut self, name: String) {
+        self.cfg.iface = name;
+        self.aps.clear();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(sc) = &self.scanner {
+            sc.set_iface(&self.cfg.iface);
+        }
+    }
+
+    /// Neue Ergebnisse abholen; `true`, wenn sich die Liste geändert hat
+    pub fn poll(&mut self, now: f64) -> bool {
+        if self.is_demo() {
+            if self.cfg.paused || now < self.next_demo {
+                return false;
+            }
+            self.next_demo = now + self.cfg.interval_s.max(1.0) as f64;
+            self.aps = self.demo.scan();
+            self.iface = "demo".into();
+            self.scans += 1;
+            self.status = "Demo-Daten".into();
+            return true;
+        }
+        let mut changed = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(sc) = &self.scanner {
+            use wd_wifi::WifiEvent;
+            for e in sc.poll() {
+                match e {
+                    WifiEvent::Aps { iface, aps } => {
+                        self.aps = aps;
+                        self.iface = iface;
+                        self.scans += 1;
+                        self.error.clear();
+                        changed = true;
+                    }
+                    WifiEvent::Status(s) => self.status = s,
+                    WifiEvent::Error(e) => {
+                        self.error = e;
+                        self.aps.clear();
+                        changed = true;
+                    }
+                }
+            }
+        }
+        let _ = now;
+        changed
+    }
+
+    pub fn find(&self, m: Mac) -> Option<&AccessPoint> {
+        self.aps.iter().find(|a| a.bssid == m)
+    }
+
+    fn matches(&self, ap: &AccessPoint, band: Band) -> bool {
+        if self.cfg.only_band && ap.band() != Some(band) {
+            return false;
+        }
+        let f = self.cfg.filter.trim().to_lowercase();
+        if f.is_empty() {
+            return true;
+        }
+        let hay = format!(
+            "{} {} {} {} {} {} {}",
+            ap.display_ssid(),
+            ap.bssid,
+            ap.vendor,
+            ap.security,
+            ap.channel(),
+            ap.generation_label(),
+            ap.band().map_or("", |b| b.label())
+        )
+        .to_lowercase();
+        f.split_whitespace().all(|w| hay.contains(w))
+    }
+
+    /// Sichtbare APs (Filter), sortiert, als Indizes in `aps`
+    pub fn rows(&self, band: Band) -> Vec<usize> {
+        let mut v: Vec<usize> = (0..self.aps.len())
+            .filter(|&i| self.matches(&self.aps[i], band))
+            .collect();
+        let key = self.cfg.sort;
+        v.sort_by(|&a, &b| {
+            let (a, b) = (&self.aps[a], &self.aps[b]);
+            use std::cmp::Ordering;
+            let o = match key {
+                SortCol::Ssid => a
+                    .display_ssid()
+                    .to_lowercase()
+                    .cmp(&b.display_ssid().to_lowercase()),
+                SortCol::Bssid => a.bssid.cmp(&b.bssid),
+                SortCol::Vendor => a.vendor.cmp(&b.vendor),
+                SortCol::Band | SortCol::Channel | SortCol::Center => a.freq.total_cmp(&b.freq),
+                SortCol::Width => a.width.cmp(&b.width),
+                SortCol::Signal => a.signal_dbm.total_cmp(&b.signal_dbm),
+                SortCol::Security => a.security.cmp(&b.security),
+                SortCol::Generation => a.generation.cmp(&b.generation),
+                SortCol::Utilization => a
+                    .utilization
+                    .unwrap_or(-1.0)
+                    .total_cmp(&b.utilization.unwrap_or(-1.0)),
+                SortCol::Stations => a.stations.cmp(&b.stations),
+                SortCol::Seen => a
+                    .last_seen_ms
+                    .unwrap_or(u32::MAX)
+                    .cmp(&b.last_seen_ms.unwrap_or(u32::MAX)),
+            };
+            // gleiche Werte: stabil nach Signal, dann BSSID
+            let o = o
+                .then_with(|| b.signal_dbm.total_cmp(&a.signal_dbm))
+                .then_with(|| a.bssid.cmp(&b.bssid));
+            if self.cfg.sort_desc { o.reverse() } else { o }.then(Ordering::Equal)
+        });
+        v
+    }
+
+    /// Filterzeile und Tabelle
+    pub fn table_ui(&mut self, ui: &mut egui::Ui, band: Band) -> Option<ApAction> {
+        let mut action = None;
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.cfg.filter)
+                    .hint_text("Filter: SSID, BSSID, Hersteller, Sicherheit, Kanal …")
+                    .desired_width(320.0),
+            );
+            if !self.cfg.filter.is_empty()
+                && ui
+                    .small_button("x")
+                    .on_hover_text("Filter löschen")
+                    .clicked()
+            {
+                self.cfg.filter.clear();
+            }
+            ui.checkbox(&mut self.cfg.only_band, "nur aktuelles Band");
+            let rows = self.rows(band).len();
+            ui.weak(format!("{rows} von {} Netzen", self.aps.len()));
+            if !self.error.is_empty() {
+                ui.colored_label(Color32::from_rgb(230, 110, 90), &self.error);
+            } else if !self.status.is_empty() {
+                ui.colored_label(Color32::from_rgb(224, 160, 64), &self.status);
+            }
+        });
+        let rows = self.rows(band);
+        let selected = self.selected;
+        let mut sort_click = None;
+        let row_h = 20.0;
+        let mut tb = TableBuilder::new(ui)
+            .id_salt("ap_tabelle")
+            .striped(true)
+            .resizable(true)
+            .sense(Sense::click())
+            .auto_shrink([false, false])
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+        for (k, &(_, _, w)) in COLUMNS.iter().enumerate() {
+            tb = tb.column(if k + 1 == COLUMNS.len() {
+                Column::remainder().at_least(w)
+            } else {
+                Column::initial(w).clip(true)
+            });
+        }
+        tb.header(row_h, |mut h| {
+            for &(col, name, _) in &COLUMNS {
+                h.col(|ui| {
+                    let arrow = if self.cfg.sort == col {
+                        if self.cfg.sort_desc { " v" } else { " ^" }
+                    } else {
+                        ""
+                    };
+                    let r = ui.add(
+                        egui::Label::new(egui::RichText::new(format!("{name}{arrow}")).strong())
+                            .sense(Sense::click()),
+                    );
+                    if r.clicked() {
+                        sort_click = Some(col);
+                    }
+                });
+            }
+        })
+        .body(|body| {
+            body.rows(row_h, rows.len(), |mut row| {
+                let ap = &self.aps[rows[row.index()]];
+                row.set_selected(selected == Some(ap.bssid));
+                let col = ap_color(&ap.bssid);
+                row.col(|ui| {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
+                    ui.painter().rect_filled(r, 2.0, col);
+                    let t = egui::RichText::new(ap.display_ssid());
+                    let t = if ap.ssid.is_empty() {
+                        t.italics().weak()
+                    } else {
+                        t
+                    };
+                    let t = if ap.connected { t.strong() } else { t };
+                    ui.label(t)
+                        .on_hover_text(if ap.connected { "verbunden" } else { "" });
+                });
+                row.col(|ui| {
+                    ui.monospace(ap.bssid.to_string());
+                });
+                row.col(|ui| {
+                    ui.label(&ap.vendor);
+                });
+                row.col(|ui| {
+                    ui.label(ap.band().map_or("", |b| b.label()));
+                });
+                row.col(|ui| {
+                    let dfs = if ap.dfs() { " DFS" } else { "" };
+                    ui.label(format!("{}{dfs}", ap.channel()));
+                });
+                row.col(|ui| {
+                    ui.label(format!("{}", ap.width));
+                });
+                row.col(|ui| {
+                    ui.label(format!("{:.0}", ap.center));
+                });
+                row.col(|ui| {
+                    ui.colored_label(
+                        signal_color(ap.signal_dbm),
+                        format!("{:.0} dBm", ap.signal_dbm),
+                    );
+                });
+                row.col(|ui| {
+                    ui.label(&ap.security);
+                });
+                row.col(|ui| {
+                    ui.label(ap.generation_label());
+                });
+                row.col(|ui| {
+                    ui.label(
+                        ap.utilization
+                            .map_or(String::new(), |u| format!("{u:.0} %")),
+                    );
+                });
+                row.col(|ui| {
+                    ui.label(ap.stations.map_or(String::new(), |s| s.to_string()));
+                });
+                row.col(|ui| {
+                    ui.label(ap.last_seen_ms.map_or(String::new(), fmt_age));
+                });
+                let r = row.response();
+                if r.double_clicked() {
+                    action = Some(ApAction::Zoom(ap.bssid));
+                } else if r.clicked() {
+                    action = Some(ApAction::Select(if selected == Some(ap.bssid) {
+                        None
+                    } else {
+                        Some(ap.bssid)
+                    }));
+                }
+            });
+        });
+        if let Some(c) = sort_click {
+            if self.cfg.sort == c {
+                self.cfg.sort_desc = !self.cfg.sort_desc;
+            } else {
+                self.cfg.sort = c;
+                // Zahlen absteigend, Texte aufsteigend
+                self.cfg.sort_desc = matches!(
+                    c,
+                    SortCol::Signal
+                        | SortCol::Utilization
+                        | SortCol::Stations
+                        | SortCol::Width
+                        | SortCol::Generation
+                );
+            }
+        }
+        action
+    }
+
+    /// AP-Kurven über die belegte Kanalbreite ins Spektrum zeichnen
+    pub fn paint_curves(
+        &self,
+        painter: &Painter,
+        rect: Rect,
+        view: &FreqView,
+        sp: &Spectrum,
+        band: Band,
+    ) {
+        if !self.cfg.show_curves {
+            return;
+        }
+        let clip = painter.with_clip_rect(rect);
+        let mut aps: Vec<&AccessPoint> = self
+            .aps
+            .iter()
+            .filter(|a| a.band() == Some(band) && self.matches(a, band))
+            .collect();
+        // ausgewählter zuletzt (oben)
+        aps.sort_by_key(|a| Some(a.bssid) == self.selected);
+        let any_sel = self.selected.is_some();
+        for ap in aps {
+            let (lo, hi) = ap.span();
+            if hi < view.lo || lo > view.hi {
+                continue;
+            }
+            let sel = Some(ap.bssid) == self.selected;
+            let col = ap_color(&ap.bssid);
+            let n = 48;
+            let mut pts: Vec<Pos2> = (0..=n)
+                .map(|k| {
+                    let u = -1.0 + 2.0 * k as f64 / n as f64;
+                    let f = ap.center + u * ap.width as f64 / 2.0;
+                    let db = FLOOR + (ap.signal_dbm - FLOOR) * (1.0 - (u as f32).powi(8));
+                    pos2(view.x_of(f, rect), sp.y_of(db, rect))
+                })
+                .collect();
+            let fill_a = if sel {
+                110
+            } else if any_sel {
+                25
+            } else {
+                45
+            };
+            // Füllung als Streifen (die Kurve ist nicht konvex)
+            let base = sp.y_of(FLOOR, rect);
+            let fill = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), fill_a);
+            let mut mesh = egui::Mesh::default();
+            for w in pts.windows(2) {
+                let i = mesh.vertices.len() as u32;
+                for p in [w[0], w[1], pos2(w[1].x, base), pos2(w[0].x, base)] {
+                    mesh.colored_vertex(p, fill);
+                }
+                mesh.add_triangle(i, i + 1, i + 2);
+                mesh.add_triangle(i, i + 2, i + 3);
+            }
+            clip.add(Shape::mesh(mesh));
+            let line = if sel || !any_sel {
+                col
+            } else {
+                col.gamma_multiply(0.7)
+            };
+            clip.add(Shape::line(
+                std::mem::take(&mut pts),
+                Stroke::new(if sel { 3.0 } else { 1.5 }, line),
+            ));
+            let top = pos2(
+                view.x_of(ap.center, rect),
+                sp.y_of(ap.signal_dbm, rect) - 2.0,
+            );
+            clip.text(
+                top,
+                Align2::CENTER_BOTTOM,
+                ap.display_ssid(),
+                FontId::proportional(if sel { 13.0 } else { 11.5 }),
+                line,
+            );
+        }
+    }
+
+    /// Markierung des ausgewählten AP (z.B. im Wasserfall)
+    pub fn paint_selection(&self, painter: &Painter, rect: Rect, view: &FreqView, band: Band) {
+        let Some(ap) = self.selected.and_then(|m| self.find(m)) else {
+            return;
+        };
+        if ap.band() != Some(band) {
+            return;
+        }
+        let (lo, hi) = ap.span();
+        let x0 = view.x_of(lo, rect).max(rect.left());
+        let x1 = view.x_of(hi, rect).min(rect.right());
+        if x1 <= x0 {
+            return;
+        }
+        let col = ap_color(&ap.bssid);
+        let r = Rect::from_x_y_ranges(x0..=x1, rect.y_range());
+        painter.rect_stroke(
+            r,
+            0.0,
+            Stroke::new(1.5, col.gamma_multiply(0.9)),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    /// AP unter dem Mauszeiger im Spektrum (die am knappsten getroffene Kurve)
+    pub fn hit(&self, f: f64, db: f32, band: Band) -> Option<Mac> {
+        if !self.cfg.show_curves {
+            return None;
+        }
+        self.aps
+            .iter()
+            .filter(|a| a.band() == Some(band) && self.matches(a, band))
+            .filter(|a| (f - a.center).abs() <= a.width as f64 / 2.0 && db <= a.signal_dbm)
+            .min_by(|a, b| (a.signal_dbm - db).total_cmp(&(b.signal_dbm - db)))
+            .map(|a| a.bssid)
+    }
+}
+
+/// Feste Farbe je BSSID
+pub fn ap_color(m: &Mac) -> Color32 {
+    // FNV-1a
+    let mut h: u32 = 0x811c9dc5;
+    for b in m.0 {
+        h = (h ^ b as u32).wrapping_mul(0x0100_0193);
+    }
+    let hue = (h % 360) as f32 / 360.0;
+    let sat = (170 + (h >> 9) % 60) as f32 / 255.0;
+    egui::ecolor::Hsva::new(hue, sat, 0.9, 1.0).into()
+}
+
+pub fn signal_color(dbm: f32) -> Color32 {
+    if dbm >= -60.0 {
+        Color32::from_rgb(80, 200, 120)
+    } else if dbm >= -70.0 {
+        Color32::from_rgb(200, 200, 80)
+    } else if dbm >= -80.0 {
+        Color32::from_rgb(230, 150, 60)
+    } else {
+        Color32::from_rgb(220, 80, 80)
+    }
+}
+
+fn fmt_age(ms: u32) -> String {
+    if ms < 1000 {
+        format!("{ms} ms")
+    } else {
+        format!("{:.0} s", ms as f32 / 1000.0)
+    }
+}

@@ -11,6 +11,7 @@ use crate::{
     spectrum::{self, Spectrum, Traces},
     view::FreqView,
     waterfall::Waterfall,
+    wifi::{ApAction, Wifi},
 };
 
 /// Wasserfall: alle Sweeps eines 40-ms-Takts ergeben eine Zeile (höchstens 25 Zeilen/s)
@@ -27,6 +28,8 @@ pub struct AppOptions {
     pub sweep_rate: Option<f32>,
     pub source: Option<SourceKind>,
     pub host: Option<String>,
+    /// WLAN-Quelle: "demo" oder "system"
+    pub wifi: Option<String>,
     /// Sweep-Bereich (MHz) für das Startband
     pub range: Option<(f64, f64)>,
     /// gespeicherte Einstellungen ignorieren
@@ -62,6 +65,7 @@ pub struct WdApp {
     view: FreqView,
     grid: Grid,
     src: Sources,
+    wifi: Wifi,
     sweeps: Vec<Sweep>,
     live: Vec<f32>,
     avg: Vec<f32>,
@@ -94,6 +98,9 @@ impl WdApp {
         // Kommandozeile hat Vorrang
         if let Some(b) = opts.band {
             cfg.band = b;
+        }
+        if let Some(w) = &opts.wifi {
+            cfg.wifi.source = w.clone();
         }
         if let Some((lo, hi)) = opts.range {
             let b = cfg.band;
@@ -132,6 +139,7 @@ impl WdApp {
             view: FreqView::for_band(band),
             grid,
             src,
+            wifi: Wifi::new(cfg.wifi.clone()),
             sweeps: Vec::new(),
             live: Vec::new(),
             avg: Vec::new(),
@@ -359,6 +367,9 @@ impl WdApp {
             egui::CollapsingHeader::new("Sweep-Bereich")
                 .default_open(true)
                 .show(ui, |ui| self.range_section(ui));
+            egui::CollapsingHeader::new("WLAN")
+                .default_open(true)
+                .show(ui, |ui| self.wifi_section(ui));
             egui::CollapsingHeader::new("Darstellung")
                 .default_open(true)
                 .show(ui, |ui| self.display_section(ui));
@@ -710,6 +721,22 @@ impl WdApp {
                 (lo, hi) = (f0, f1);
                 preset = true;
             }
+            let sel = self
+                .wifi
+                .selected
+                .and_then(|m| self.wifi.find(m))
+                .filter(|a| a.band() == Some(band))
+                .map(|a| ap_range(a.center, a.width));
+            if ui
+                .add_enabled(sel.is_some(), egui::Button::new("Ausgew. AP"))
+                .on_hover_text("Kanal des ausgewählten AP (mit etwas Rand)")
+                .on_disabled_hover_text("Keinen AP in diesem Band ausgewählt")
+                .clicked()
+                && let Some(r) = sel
+            {
+                (lo, hi) = r;
+                preset = true;
+            }
             if ui
                 .button("Sichtbereich")
                 .on_hover_text("Aktuellen Zoom übernehmen")
@@ -722,6 +749,107 @@ impl WdApp {
         if (lo, hi) != (lo0, hi0) {
             // Schieberegler: verzögert neu starten; Knöpfe sofort
             self.set_sweep_range(lo, hi, step.is_none() && !preset);
+        }
+    }
+
+    fn wifi_section(&mut self, ui: &mut egui::Ui) {
+        let w = &mut self.wifi;
+        let mut restart = false;
+        grid(ui, "wlan", |ui| {
+            ui.label("Quelle");
+            let mut src = w.cfg.source.clone();
+            egui::ComboBox::from_id_salt("wlan_quelle")
+                .selected_text(if w.is_demo() { "Demo" } else { "System-Scan" })
+                .show_ui(ui, |ui| {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    ui.selectable_value(&mut src, "system".to_string(), "System-Scan");
+                    ui.selectable_value(&mut src, "demo".to_string(), "Demo");
+                });
+            if src != w.cfg.source {
+                w.cfg.source = src;
+                restart = true;
+            }
+            ui.end_row();
+            #[cfg(not(target_arch = "wasm32"))]
+            if !w.is_demo() {
+                ui.label("Interface");
+                let mut iface = w.cfg.iface.clone();
+                let shown = if iface.is_empty() {
+                    if w.iface.is_empty() {
+                        "automatisch".to_string()
+                    } else {
+                        format!("automatisch ({})", w.iface)
+                    }
+                } else {
+                    iface.clone()
+                };
+                egui::ComboBox::from_id_salt("wlan_if")
+                    .selected_text(shown)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut iface, String::new(), "automatisch");
+                        for i in &w.ifaces {
+                            let label = if i.monitor {
+                                format!("{} (Monitor)", i.name)
+                            } else {
+                                i.name.clone()
+                            };
+                            ui.add_enabled_ui(!i.monitor, |ui| {
+                                ui.selectable_value(&mut iface, i.name.clone(), label);
+                            });
+                        }
+                    });
+                if iface != w.cfg.iface {
+                    w.set_iface(iface);
+                }
+                ui.end_row();
+            }
+            ui.label("Intervall");
+            let mut iv = w.cfg.interval_s;
+            ui.add(
+                egui::Slider::new(&mut iv, 1.0..=60.0)
+                    .step_by(1.0)
+                    .suffix(" s"),
+            );
+            if iv != w.cfg.interval_s {
+                w.set_interval(iv);
+            }
+            ui.end_row();
+            ui.label("Scan");
+            let mut p = w.cfg.paused;
+            ui.checkbox(&mut p, "Pause")
+                .on_hover_text("Scan anhalten, die Netze bleiben sichtbar");
+            if p != w.cfg.paused {
+                w.set_paused(p);
+            }
+            ui.end_row();
+            ui.label("Kanalgraph");
+            ui.checkbox(&mut w.cfg.show_curves, "AP-Kurven");
+            ui.end_row();
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        if !w.is_demo() && ui.small_button("Interfaces neu suchen").clicked() {
+            restart = true;
+        }
+        if restart {
+            w.restart();
+        }
+    }
+
+    fn ap_action(&mut self, a: ApAction) {
+        match a {
+            ApAction::Select(m) => self.wifi.selected = m,
+            ApAction::Zoom(m) => {
+                self.wifi.selected = Some(m);
+                let Some(ap) = self.wifi.find(m) else { return };
+                let Some(band) = ap.band() else { return };
+                let (lo, hi) = ap_range(ap.center, ap.width);
+                if band != self.band {
+                    self.set_band(band);
+                }
+                self.set_sweep_range(lo, hi, false);
+                // auch zoomen, wenn der Bereich schon stimmte, die Ansicht aber verschoben wurde
+                self.zoom_to_range();
+            }
         }
     }
 
@@ -846,6 +974,17 @@ impl WdApp {
         self.spectrum
             .paint(&painter, rect, &self.view, &self.grid, traces);
         shade_outside(&painter, rect, &self.view, &self.grid);
+        self.wifi
+            .paint_curves(&painter, rect, &self.view, &self.spectrum, self.band);
+        if resp.clicked()
+            && let Some(pos) = resp.interact_pointer_pos()
+        {
+            let f = self.view.f_of(pos.x, rect);
+            let hit = self
+                .wifi
+                .hit(f, self.spectrum.db_of(pos.y, rect), self.band);
+            self.ap_action(ApAction::Select(hit));
+        }
         if let Some(pos) = resp.hover_pos() {
             let f = self.view.f_of(pos.x, rect);
             let txt = spectrum::hover_text(self.band, f, Some(self.spectrum.db_of(pos.y, rect)));
@@ -877,6 +1016,8 @@ impl WdApp {
             let rect = resp_w.rect;
             self.view.interact(ui, &resp_w, rect);
             self.waterfall.paint(&ctx, &painter_w, rect, &self.view);
+            self.wifi
+                .paint_selection(&painter_w, rect, &self.view, self.band);
             if let Some(pos) = resp_w.hover_pos() {
                 let f = self.view.f_of(pos.x, rect);
                 let mut txt = spectrum::hover_text(self.band, f, None);
@@ -974,6 +1115,7 @@ impl WdApp {
         self.cfg.source = self.src.kind.key().into();
         self.cfg.running = self.src.running();
         self.cfg.demo_rate = self.src.demo_rate;
+        self.cfg.wifi = self.wifi.cfg.clone();
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.cfg.e310 = self.src.e310.settings.clone();
@@ -997,7 +1139,17 @@ impl eframe::App for WdApp {
         self.advance(&ctx, now);
 
         egui::Panel::top("werkzeuge").show(ui, |ui| self.toolbar(ui));
+        self.wifi.poll(now);
         egui::Panel::bottom("status").show(ui, |ui| self.status(ui));
+        let tp = egui::Panel::bottom("ap_tabelle")
+            .resizable(true)
+            .default_size(self.cfg.table_height)
+            .size_range(80.0..=900.0)
+            .show(ui, |ui| self.wifi.table_ui(ui, self.band));
+        self.cfg.table_height = tp.response.rect.height();
+        if let Some(a) = tp.inner {
+            self.ap_action(a);
+        }
         if self.cfg.side_panel {
             egui::Panel::right("einstellungen")
                 .resizable(true)
@@ -1082,4 +1234,11 @@ fn shade_outside(painter: &egui::Painter, rect: egui::Rect, view: &FreqView, g: 
             shade,
         );
     }
+}
+
+/// Sweep-Bereich für einen AP: belegte Breite mit Rand (wie in der Python-Version)
+fn ap_range(center: f64, width: u32) -> (f64, f64) {
+    let w = width.max(20) as f64;
+    let m = (w * 0.25).max(5.0);
+    (center - w / 2.0 - m, center + w / 2.0 + m)
 }

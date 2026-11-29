@@ -7,6 +7,7 @@ aus Demo-Daten, HackRF One, USRP (UHD) oder vom E310 über das Netz; nativ und (
 |---|---|
 | `wd-core` | Datenmodell (Sweep, Anzeigeraster, Bänder), Demo-SDR, Protokoll von `e310d`, Parser für `hackrf_sweep -B`, Abstimmplan und Welch-FFT für schrittweises Sweepen; ohne Oberfläche, läuft auch als WebAssembly |
 | `wd-sdr` | SDR-Quellen mit Threads/Netzwerk (nur nativ): E310 über `e310d` (helper/e310), HackRF über `hackrf_sweep`, USRP über libuhd (zur Laufzeit geladen) |
+| `wd-wifi` | WLAN-Scan (nur nativ): Linux über nl80211 direkt per Netlink (ohne `iw`), Herstellerliste (`ieee-data`) |
 | `wd-gui` | Oberfläche mit egui: Spektrum (Live gefüllt, Mittelwert, Peak-Hold), Frequenzachse mit Kanälen, Wasserfall als Ringpuffer-Textur, Zoom/Pan synchron |
 
 Voraussetzung: Rust ab 1.95 (über rustup; das Debian-Paket ist zu alt).
@@ -23,7 +24,7 @@ macOS `~/Library/Application Support/wifidiver`, im Browser im localStorage. Opt
 Kommandozeile haben Vorrang; `--reset` startet mit Standardwerten, Messläufe (`--seconds`) speichern nichts.
 
 Optionen: `--renderer glow|wgpu`, `--fps N`, `--rate SWEEPS/S` (Demo), `--band 2.4|5|6`,
-`--source demo|hackrf|uhd|e310`, `--host ADRESSE` (E310, Standard 192.168.10.11), `--range MIN:MAX` (Sweep-Bereich in MHz für das Startband).
+`--source demo|hackrf|uhd|e310`, `--host ADRESSE` (E310, Standard 192.168.10.11), `--range MIN:MAX` (Sweep-Bereich in MHz für das Startband), `--wifi demo|system`.
 
 Sweep-Bereich (Seitenleiste): Min/Max per Schieberegler (Neustart nach kurzer Pause) oder mit `<`/`>`
 kanalweise auf den unteren/oberen Rand eines 20-MHz-Kanals; *Ganzes Band*, *Sichtbereich* (aktueller
@@ -50,6 +51,14 @@ nicht gesetzt (z.B. unter sudo). Das Gerät bleibt bis zum Beenden offen; das er
 FPGA. Gain, Antenne, Mittelungen, Einschwingzeit und Max. Sweeps/s wirken sofort, Rate/FFT/Bandbreite
 mit neuem Abstimmplan. B210 an USB 3 mit 56 MS/s: ~86 Sweeps/s auf 2.4 GHz, 2.7 auf 5 GHz;
 Standard ist auf 25/s begrenzt (ungebremst etwa dreimal so viel CPU).
+
+WLAN (M2, in Arbeit): Der Scan liest den Scan-Cache des Kernels über nl80211 – ohne root. Neue Scans
+löst WifiDiver direkt aus, wenn es CAP_NET_ADMIN hat, sonst über NetworkManager (`nmcli dev wifi
+rescan`), sonst wird nur der Cache gelesen. Die Beacon-Elemente werten wir selbst aus (SSID, Kanal,
+Breite 20–320 MHz, Sicherheit inkl. WPA3/OWE/802.11r, PMF, Generation, Auslastung, Clients).
+AP-Tabelle unten (sortierbar per Klick auf den Spaltenkopf, Textfilter, nur aktuelles Band),
+AP-Kurven im Spektrum (Klick wählt aus), Doppelklick in der Tabelle: Band wechseln, Sweep-Bereich
+und Ansicht auf den Kanal des AP. Ohne WLAN-Adapter: Seitenleiste *WLAN → Quelle → Demo*.
 
 Messlauf: `--seconds 15` gibt Bildrate, Zeit pro Bild und CPU-Last des Prozesses aus und beendet sich;
 mit `--screenshot bild.ppm` zusätzlich ein Bildschirmfoto.

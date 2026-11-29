@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use wd_core::{Band, e310::E310Settings, hackrf::HackrfSettings, uhd::UhdSettings};
 
+use crate::wifi::WifiSettings;
+
 /// Pegelbereiche einer Darstellung (je Band gespeichert)
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Levels {
@@ -50,6 +52,9 @@ pub struct Settings {
     pub e310: E310Settings,
     pub hackrf: HackrfSettings,
     pub uhd: UhdSettings,
+    pub wifi: WifiSettings,
+    /// Höhe der AP-Tabelle (Pixel)
+    pub table_height: f32,
 }
 
 impl Default for Settings {
@@ -72,6 +77,8 @@ impl Default for Settings {
             e310: E310Settings::default(),
             hackrf: HackrfSettings::default(),
             uhd: UhdSettings::default(),
+            wifi: WifiSettings::default(),
+            table_height: 230.0,
         }
     }
 }
