@@ -11,8 +11,11 @@ pub mod settings;
 pub mod source;
 pub mod spectrum;
 pub mod table;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod tls;
 pub mod view;
 pub mod waterfall;
 pub mod wifi;
+pub mod ws;
 
 pub use app::{AppOptions, WdApp};

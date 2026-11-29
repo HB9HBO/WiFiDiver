@@ -1,0 +1,18 @@
+# WifiDiver-Server als systemd-Benutzerdienst (läuft mit den Rechten des Benutzers).
+# Einrichten: crates/wd-gui/packaging/install-server.sh
+# Token, Adresse und Zertifikats-Fingerabdruck: journalctl --user -u wifidiver-server
+
+[Unit]
+Description=WifiDiver-Server (SDR-Spektrum und WLAN im Browser)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/wifidiver --server --web %h/.local/share/wifidiver/web
+Restart=on-failure
+RestartSec=5
+# Anzeige im Browser ist wichtiger als der Server: etwas zurückhaltender einplanen
+Nice=5
+
+[Install]
+WantedBy=default.target

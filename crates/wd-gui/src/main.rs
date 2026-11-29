@@ -11,6 +11,7 @@ fn main() -> eframe::Result {
     let mut opts = AppOptions::default();
     let mut server = false;
     let mut srv = wd_gui::server::ServerOptions::default();
+    let (mut tls_cert, mut tls_key) = (None::<String>, None::<String>);
     let mut renderer = eframe::Renderer::Glow;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -56,6 +57,16 @@ fn main() -> eframe::Result {
                 };
             }
             "--web" => srv.web = val().into(),
+            "--no-tls" => srv.tls = wd_gui::server::Tls::Off,
+            "--tls-cert" => tls_cert = Some(val()),
+            "--tls-key" => tls_key = Some(val()),
+            "--token" => {
+                let t = val();
+                srv.token = Some(t.clone());
+                opts.token = Some(t);
+            }
+            "--no-auth" => srv.token = Some(String::new()),
+            "--allow-public" => srv.allow_public = true,
             "--wifi" => {
                 opts.wifi = Some(match val().as_str() {
                     "demo" => "demo".into(),
@@ -83,12 +94,12 @@ fn main() -> eframe::Result {
             "-h" | "--help" => {
                 println!(
                     "wifidiver [--renderer glow|wgpu] [--fps N] [--rate SWEEPS/S] [--band 2.4|5|6] [--source demo|hackrf|uhd|e310|server] [--host ADRESSE] [--range MIN:MAX] [--wifi demo|system|server] [--scale 1.25|125%] [--details BSSID] [--tab netze|verlauf|details|verbindung|monitor] [--monitor IFACE] [--reset] [--seconds N [--screenshot DATEI.ppm]]\n\
-                     wifidiver --server [--listen [ADRESSE:]PORT] [--web DIST-VERZEICHNIS]\n\
+                     wifidiver --server [--listen [ADRESSE:]PORT] [--web DIST-VERZEICHNIS] [--no-tls | --tls-cert PEM --tls-key PEM] [--token TOKEN | --no-auth] [--allow-public]\n\
                      Angegebene Optionen haben Vorrang vor den gespeicherten Einstellungen.\n\
                      --reset:   mit Standardwerten starten, nichts speichern\n\
                      --seconds: Messlauf, gibt Bildrate und CPU-Last aus und beendet sich (speichert nichts)\n\
-                     --server:  ohne Fenster; Oberfläche im Browser unter http://RECHNER:8090/\n\
-                     --source server --host RECHNER[:PORT]: diese Oberfläche mit einem Server verbinden"
+                     --server:  ohne Fenster; Oberfläche im Browser unter https://RECHNER:8090/?token=… (steht in der Ausgabe)\n\
+                     --source server --host RECHNER[:PORT] --token TOKEN: diese Oberfläche mit einem Server verbinden"
                 );
                 return Ok(());
             }
@@ -96,6 +107,19 @@ fn main() -> eframe::Result {
         }
     }
     if server {
+        match (tls_cert, tls_key) {
+            (Some(c), Some(k)) => {
+                srv.tls = wd_gui::server::Tls::Files {
+                    cert: c.into(),
+                    key: k.into(),
+                }
+            }
+            (None, None) => {}
+            _ => {
+                eprintln!("--tls-cert und --tls-key nur zusammen angeben");
+                std::process::exit(2);
+            }
+        }
         if let Err(e) = wd_gui::server::run(srv) {
             eprintln!("Server: {e}");
             std::process::exit(1);

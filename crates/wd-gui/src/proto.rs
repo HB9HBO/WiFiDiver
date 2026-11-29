@@ -146,6 +146,10 @@ pub fn decode_wifi(b: &[u8]) -> Option<WifiMsg> {
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ToClient {
     Status(Box<Status>),
+    /// Anmeldung abgelehnt (danach schliesst der Server die Verbindung)
+    Denied {
+        reason: String,
+    },
 }
 
 const ROW_MAGIC: u8 = b'R';

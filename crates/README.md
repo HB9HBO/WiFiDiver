@@ -108,24 +108,44 @@ cd crates/wd-gui && trunk build --release && cd ../..   # Web-Oberfläche (einma
 cargo run --release -p wd-gui -- --server                # lauscht auf 0.0.0.0:8090
 ```
 
-Im Browser eines anderen Geräts `http://RECHNER:8090/` öffnen: Die Seite verbindet sich selbst mit
-dem Server (Quelle *Server (Netz)*). Der Server betreibt die SDR-Quelle (Demo, E310, HackRF, USRP),
-rastert die Sweeps und schickt 25 Zeilen/s mit 1 Byte pro Wert (~300 kbit/s); Spektrum, Wasserfall
-und Signalerkennung rechnet die Oberfläche. Quelle und ihre Einstellungen werden in der Seitenleiste
-am Server geändert und dort gespeichert (`~/.local/share/wifidiver/server.json`). Auch die native
-Oberfläche kann sich verbinden: `wifidiver --source server --host RECHNER[:PORT]`.
-Optionen: `--listen [ADRESSE:]PORT`, `--web DIST-VERZEICHNIS`. Gemessen (E310, 2.4 GHz): Server
-0,2 % CPU ohne, 0,5 % mit einer Oberfläche.
+Die Ausgabe nennt die Adresse mit Token, z.B. `https://192.168.10.8:8090/?token=…`, und den
+SHA-256-Fingerabdruck des Zertifikats. Diese Adresse im Browser eines anderen Geräts öffnen: Die
+Seite verbindet sich selbst mit dem Server und merkt sich das Token (es verschwindet danach aus der
+Adresszeile). Der Server betreibt die SDR-Quelle (Demo, E310, HackRF, USRP), rastert die Sweeps und
+schickt 25 Zeilen/s mit 1 Byte pro Wert; Spektrum, Wasserfall und Signalerkennung rechnet die
+Oberfläche. Quelle und Einstellungen werden in der Seitenleiste am Server geändert und dort
+gespeichert (`~/.local/share/wifidiver/server.json`). Native Oberfläche:
+`wifidiver --source server --wifi server --host RECHNER --token TOKEN`.
 
-WLAN über den Server: WLAN-Quelle *Server (Netz)* (im vom Server geladenen Browser automatisch).
-Scan, Verbindung und Monitormodus laufen am Server; die Oberfläche bekommt Scan-Listen,
-Verbindungsdaten und Monitor-Schnappschüsse binär (postcard). Der Scan läuft nur, solange eine
-Oberfläche verbunden ist; ein gestarteter Monitormodus läuft weiter, bis ihn jemand stoppt (Ereignisse
-werden also auch ohne Zuschauer gesammelt), und füllt währenddessen die Netztabelle. Datenrate je
-Oberfläche: ~280 kbit/s, mit Monitormodus ~450 kbit/s (`WIFIDIVER_DEBUG=1` gibt sie alle 10 s aus).
-`wifidiver --wifi server --source server --host RECHNER` verbindet die native Oberfläche.
-Noch offen: Anmeldung (Token), systemd-Dienst – bis dahin nur in vertrauenswürdigen Netzen
-betreiben.
+**WLAN:** WLAN-Quelle *Server (Netz)* (im vom Server geladenen Browser automatisch). Scan,
+Verbindung und Monitormodus laufen am Server; Scan-Listen, Verbindungsdaten und
+Monitor-Schnappschüsse kommen binär (postcard). Der Scan läuft nur, solange eine Oberfläche
+verbunden ist; ein gestarteter Monitormodus läuft weiter, bis ihn jemand stoppt (Ereignisse werden
+auch ohne Zuschauer gesammelt), und füllt währenddessen die Netztabelle.
+
+**Sicherheit:**
+- TLS (HTTPS/WSS) ist eingeschaltet. Ohne eigenes Zertifikat erzeugt der Server einmalig ein
+  selbstsigniertes (`~/.local/share/wifidiver/server-cert.pem`, Schlüssel daneben, nur für den
+  Besitzer lesbar). Der Browser warnt beim ersten Aufruf: Fingerabdruck mit der Ausgabe vergleichen
+  und die Ausnahme zulassen. Eigenes Zertifikat: `--tls-cert PEM --tls-key PEM`. `http://` an den
+  Port wird auf `https://` umgeleitet.
+- Die native Oberfläche merkt sich den Fingerabdruck beim ersten Verbinden (wie SSH) und verweigert
+  danach ein anderes Zertifikat (Quelle → Zertifikat „vergessen“ nach einer Neueinrichtung).
+- Daten gibt es nur mit Token (`~/.local/share/wifidiver/server-token`, zufällig erzeugt;
+  `--token` setzt ein eigenes). Die Web-Oberfläche selbst (HTML/JS/WASM) ist ohne Token abrufbar.
+- Nur Geräte aus lokalen Netzen (privat, Link-local, Loopback, 100.64/10 z.B. Tailscale, IPv6-ULA)
+  werden angenommen; `--allow-public` hebt das auf.
+- Zum Testen: `--no-tls`, `--no-auth`.
+
+**Dienst (systemd, als Benutzer):** `crates/wd-gui/packaging/install-server.sh` baut alles,
+installiert nach `~/.local/bin` bzw. `~/.local/share/wifidiver/web` und richtet
+`wifidiver-server.service` ein. Danach `systemctl --user enable --now wifidiver-server`, für den
+Start ohne Anmeldung `sudo loginctl enable-linger $USER`; Token und Adresse stehen in
+`journalctl --user -u wifidiver-server`.
+
+**Gemessen** (Ryzen 3700X, E310 2.4 GHz, mit TLS): Server 0,2 % CPU ohne, 0,5 % mit einer
+Oberfläche (inkl. WLAN-Scan). Datenrate je Oberfläche ~350 kbit/s, mit Monitormodus ~450 kbit/s
+(`WIFIDIVER_DEBUG=1` gibt sie alle 10 s aus).
 
 ## Im Browser
 

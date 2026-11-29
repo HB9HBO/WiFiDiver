@@ -4,10 +4,15 @@
 //! Aufbau: ein Kern-Thread besitzt die Quelle, rastert die Sweeps und verteilt 25 Zeilen/s an alle
 //! verbundenen Oberflächen; pro Verbindung ein Thread. Ohne verbundene Oberfläche wird nicht
 //! gerastert (nur die Quelle läuft weiter).
+//!
+//! Sicherheit: standardmässig HTTPS/WSS (selbstsigniertes Zertifikat, falls keines angegeben),
+//! WebSocket nur mit Token (`?token=`), Verbindungen nur aus lokalen Netzen. Die Web-Oberfläche
+//! selbst (HTML/JS/WASM) ist ohne Token abrufbar; sie enthält keine Daten.
 
 use std::io::{self, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
@@ -21,20 +26,52 @@ use wd_core::{Band, Grid, Sweep};
 use crate::proto::{self, RemoteIface, Status, ToClient, ToServer, WifiMsg};
 use crate::source::{SourceKind, Sources};
 
+pub enum Tls {
+    Off,
+    /// selbstsigniertes Zertifikat (wird einmalig erzeugt)
+    Auto,
+    Files {
+        cert: PathBuf,
+        key: PathBuf,
+    },
+}
+
 pub struct ServerOptions {
     /// Adresse:Port zum Lauschen
     pub listen: String,
     /// Verzeichnis der Web-Oberfläche (`trunk build` → `dist`)
     pub web: PathBuf,
+    pub tls: Tls,
+    /// `None` = gespeichertes bzw. neu erzeugtes Token, `Some("")` = ohne Anmeldung
+    pub token: Option<String>,
+    /// auch Verbindungen von öffentlichen Adressen annehmen
+    pub allow_public: bool,
 }
 
 impl Default for ServerOptions {
     fn default() -> Self {
+        let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join("dist");
+        let web = if dev.join("index.html").is_file() {
+            dev
+        } else {
+            data_dir().unwrap_or_default().join("web")
+        };
         Self {
             listen: format!("0.0.0.0:{}", proto::DEFAULT_PORT),
-            web: Path::new(env!("CARGO_MANIFEST_DIR")).join("dist"),
+            web,
+            tls: Tls::Auto,
+            token: None,
+            allow_public: false,
         }
     }
+}
+
+/// ~/.local/share/wifidiver
+pub fn data_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
+    Some(base.join("wifidiver"))
 }
 
 /// Zustand, der einen Neustart des Servers übersteht
@@ -71,10 +108,7 @@ impl Default for Saved {
 }
 
 fn saved_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
-    Some(base.join("wifidiver").join("server.json"))
+    Some(data_dir()?.join("server.json"))
 }
 
 fn load_saved() -> Saved {
@@ -111,12 +145,63 @@ const ROW_S: f64 = 0.040;
 /// Ausgehende Nachrichten je Verbindung, bevor Zeilen verworfen werden (langsames Netz)
 const QUEUE: usize = 50;
 
+/// Gemeinsame Angaben für alle Verbindungen
+struct Ctx {
+    web: PathBuf,
+    tls: Option<Arc<rustls::ServerConfig>>,
+    token: String,
+}
+
 /// Server starten; kehrt nur bei einem Fehler zurück
 pub fn run(opts: ServerOptions) -> io::Result<()> {
+    let dir = data_dir().unwrap_or_else(|| PathBuf::from("."));
+    let token = match opts.token {
+        Some(t) => t,
+        None => load_or_create_token(&dir)?,
+    };
+    let (tls, fp) = match &opts.tls {
+        Tls::Off => (None, None),
+        Tls::Auto => {
+            let (c, k) = crate::tls::self_signed(&dir, cert_names()).map_err(io::Error::other)?;
+            let (cfg, fp) = crate::tls::server_config(&c, &k).map_err(io::Error::other)?;
+            (Some(cfg), Some(fp))
+        }
+        Tls::Files { cert, key } => {
+            let (cfg, fp) = crate::tls::server_config(cert, key).map_err(io::Error::other)?;
+            (Some(cfg), Some(fp))
+        }
+    };
     let listener = TcpListener::bind(&opts.listen)?;
     let port = listener.local_addr()?.port();
+    let scheme = if tls.is_some() { "https" } else { "http" };
+    let host = local_ip().map_or("<Adresse dieses Rechners>".to_string(), |ip| ip.to_string());
     eprintln!("WifiDiver-Server lauscht auf {}", opts.listen);
-    eprintln!("  im Browser: http://<Adresse dieses Rechners>:{port}/");
+    if token.is_empty() {
+        eprintln!("  im Browser: {scheme}://{host}:{port}/");
+        eprintln!("  ACHTUNG: ohne Anmeldung (--no-auth) – jeder im Netz kann zusehen und steuern");
+    } else {
+        eprintln!("  im Browser: {scheme}://{host}:{port}/?token={token}");
+        eprintln!(
+            "  (der Browser merkt sich das Token; gespeichert in {})",
+            dir.join("server-token").display()
+        );
+    }
+    if let Some(fp) = &fp {
+        eprintln!("  Zertifikat SHA-256: {fp}");
+        if matches!(opts.tls, Tls::Auto) {
+            eprintln!(
+                "  (selbstsigniert: der Browser warnt beim ersten Aufruf – Fingerabdruck \
+                 vergleichen und Ausnahme zulassen)"
+            );
+        }
+    } else {
+        eprintln!("  ohne TLS (--no-tls): Daten und Token gehen unverschlüsselt übers Netz");
+    }
+    if opts.allow_public {
+        eprintln!("  nimmt Verbindungen von allen Adressen an (--allow-public)");
+    } else {
+        eprintln!("  nur Geräte aus lokalen Netzen (--allow-public für alle)");
+    }
     if !opts.web.join("index.html").is_file() {
         eprintln!(
             "  Hinweis: Web-Oberfläche fehlt in {} – einmalig: cd crates/wd-gui && trunk build \
@@ -124,7 +209,11 @@ pub fn run(opts: ServerOptions) -> io::Result<()> {
             opts.web.display()
         );
     }
-    eprintln!("  ACHTUNG: noch ohne Anmeldung – nur in vertrauenswürdigen Netzen betreiben");
+    let ctx = Arc::new(Ctx {
+        web: opts.web,
+        tls,
+        token,
+    });
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("wd-kern".into())
@@ -132,17 +221,79 @@ pub fn run(opts: ServerOptions) -> io::Result<()> {
     let mut next_id = 0u64;
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
+        let peer = stream.peer_addr().ok();
+        if !opts.allow_public && !peer.is_some_and(|a| is_local(a.ip())) {
+            log::debug(&format!("abgewiesen (nicht lokal): {peer:?}"));
+            continue;
+        }
         next_id += 1;
-        let (tx, web, id) = (tx.clone(), opts.web.clone(), next_id);
+        let (tx, ctx, id) = (tx.clone(), ctx.clone(), next_id);
         let _ = std::thread::Builder::new()
             .name(format!("wd-verbindung-{id}"))
             .spawn(move || {
-                if let Err(e) = connection(stream, tx, &web, id) {
+                if let Err(e) = connection(stream, tx, &ctx, id) {
                     log::debug(&format!("Verbindung {id}: {e}"));
                 }
             });
     }
     Ok(())
+}
+
+fn load_or_create_token(dir: &Path) -> io::Result<String> {
+    let p = dir.join("server-token");
+    if let Ok(t) = std::fs::read_to_string(&p)
+        && !t.trim().is_empty()
+    {
+        return Ok(t.trim().to_string());
+    }
+    std::fs::create_dir_all(dir)?;
+    let t = crate::tls::random_token();
+    crate::tls::write_private(&p, format!("{t}\n").as_bytes()).map_err(io::Error::other)?;
+    Ok(t)
+}
+
+/// Adresse, über die dieser Rechner ins Netz geht (es wird nichts gesendet)
+fn local_ip() -> Option<IpAddr> {
+    let s = UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("192.0.2.1:9").ok()?;
+    Some(s.local_addr().ok()?.ip())
+}
+
+/// Namen im selbstsignierten Zertifikat
+fn cert_names() -> Vec<String> {
+    let mut v = vec!["localhost".to_string(), "127.0.0.1".to_string()];
+    if let Ok(h) = std::fs::read_to_string("/proc/sys/kernel/hostname") {
+        let h = h.trim();
+        if !h.is_empty() {
+            v.push(h.to_string());
+            v.push(format!("{h}.local"));
+        }
+    }
+    if let Some(ip) = local_ip() {
+        v.push(ip.to_string());
+    }
+    v.dedup();
+    v
+}
+
+/// Loopback, private Netze, Link-local, Carrier-NAT (z.B. Tailscale), IPv6-ULA
+fn is_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(a) => {
+            let o = a.octets();
+            a.is_loopback()
+                || a.is_private()
+                || a.is_link_local()
+                || (o[0] == 100 && (o[1] & 0xc0) == 64)
+        }
+        IpAddr::V6(a) => match a.to_ipv4_mapped() {
+            Some(v4) => is_local(IpAddr::V4(v4)),
+            None => {
+                let s0 = a.segments()[0];
+                a.is_loopback() || (s0 & 0xfe00) == 0xfc00 || (s0 & 0xffc0) == 0xfe80
+            }
+        },
+    }
 }
 
 mod log {
@@ -606,51 +757,189 @@ impl Core {
 
 // ---------------------------------------------------------------- Verbindungen
 
-/// Kopf der HTTP-Anfrage lesen, ohne ihn zu verbrauchen (für den WebSocket-Handshake)
-fn peek_head(stream: &TcpStream) -> io::Result<String> {
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let mut buf = vec![0u8; 8192];
-    let until = Instant::now() + Duration::from_secs(5);
-    loop {
-        let n = stream.peek(&mut buf)?;
-        let head = &buf[..n];
-        if n == 0 {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "leer"));
-        }
-        if head.windows(4).any(|w| w == b"\r\n\r\n") || n == buf.len() || Instant::now() > until {
-            return Ok(String::from_utf8_lossy(head).into_owned());
-        }
-        std::thread::sleep(Duration::from_millis(5));
+trait Stream: Read + Write + Send {
+    fn tcp(&self) -> &TcpStream;
+    /// vor dem Schliessen (TLS: close_notify)
+    fn finish(&mut self) {}
+}
+
+impl Stream for TcpStream {
+    fn tcp(&self) -> &TcpStream {
+        self
     }
 }
 
-fn connection(stream: TcpStream, tx: Sender<Cmd>, web: &Path, id: u64) -> io::Result<()> {
-    let _ = stream.set_nodelay(true);
-    let head = peek_head(&stream)?;
-    let lower = head.to_ascii_lowercase();
-    let path = head
+impl Stream for rustls::StreamOwned<rustls::ServerConnection, TcpStream> {
+    fn tcp(&self) -> &TcpStream {
+        &self.sock
+    }
+    fn finish(&mut self) {
+        self.conn.send_close_notify();
+        let _ = self.flush();
+    }
+}
+
+/// Strom, dem die schon gelesenen Bytes (HTTP-Kopf) vorangestellt sind
+struct Prefixed {
+    head: Vec<u8>,
+    pos: usize,
+    inner: Box<dyn Stream>,
+}
+
+impl Read for Prefixed {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.pos < self.head.len() {
+            let n = buf.len().min(self.head.len() - self.pos);
+            buf[..n].copy_from_slice(&self.head[self.pos..self.pos + n]);
+            self.pos += n;
+            return Ok(n);
+        }
+        self.inner.read(buf)
+    }
+}
+
+impl Write for Prefixed {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.inner.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// HTTP-Kopf lesen (bis zur Leerzeile)
+fn read_head(s: &mut dyn Stream) -> io::Result<Vec<u8>> {
+    let mut head = Vec::new();
+    let mut buf = [0u8; 4096];
+    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+        if head.len() > 65536 {
+            return Err(io::Error::other("Kopf zu lang"));
+        }
+        let n = s.read(&mut buf)?;
+        if n == 0 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "leer"));
+        }
+        head.extend_from_slice(&buf[..n]);
+    }
+    Ok(head)
+}
+
+fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines().skip(1).find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim().eq_ignore_ascii_case(name).then(|| v.trim())
+    })
+}
+
+fn token_of(path: &str) -> Option<&str> {
+    path.split_once('?')?
+        .1
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("token="))
+}
+
+/// Vergleich ohne frühen Abbruch (Laufzeit verrät nicht, wie viele Zeichen stimmen)
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |x, (p, q)| x | (p ^ q)) == 0
+}
+
+fn connection(tcp: TcpStream, tx: Sender<Cmd>, ctx: &Ctx, id: u64) -> io::Result<()> {
+    let _ = tcp.set_nodelay(true);
+    tcp.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut s: Box<dyn Stream> = match &ctx.tls {
+        Some(cfg) => {
+            // Klartext an den TLS-Port (http://…): auf https:// umleiten
+            let mut b = [0u8; 1];
+            if tcp.peek(&mut b)? == 1 && b[0] != 0x16 {
+                return redirect(tcp);
+            }
+            let conn = rustls::ServerConnection::new(cfg.clone()).map_err(io::Error::other)?;
+            Box::new(rustls::StreamOwned::new(conn, tcp))
+        }
+        None => Box::new(tcp),
+    };
+    let head = read_head(&mut *s)?;
+    let text = String::from_utf8_lossy(&head).into_owned();
+    let path = text
         .lines()
         .next()
         .and_then(|l| l.split_whitespace().nth(1))
         .unwrap_or("/")
         .to_string();
-    if lower.contains("upgrade: websocket") {
+    let upgrade = header(&text, "upgrade").is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
+    if upgrade {
         if !path.starts_with(proto::WS_PATH) {
-            return http_reply(stream, "404 Not Found", "text/plain", b"unbekannter Pfad");
+            return http_reply(&mut *s, "404 Not Found", "text/plain", b"unbekannter Pfad");
         }
-        websocket(stream, tx, id)
+        let ok = ctx.token.is_empty() || token_of(&path).is_some_and(|t| same(t, &ctx.token));
+        let stream = Prefixed {
+            head,
+            pos: 0,
+            inner: s,
+        };
+        websocket(stream, tx, id, ok)
     } else {
-        http(stream, web, &path)
+        http(&mut *s, &ctx.web, &path)
     }
 }
 
-fn websocket(stream: TcpStream, tx: Sender<Cmd>, id: u64) -> io::Result<()> {
+/// http:// an den TLS-Port: Weiterleitung auf https://
+fn redirect(mut tcp: TcpStream) -> io::Result<()> {
+    let head = read_head(&mut tcp)?;
+    let text = String::from_utf8_lossy(&head);
+    let path = text
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .unwrap_or("/");
+    let Some(host) = header(&text, "host") else {
+        return http_reply(
+            &mut tcp,
+            "400 Bad Request",
+            "text/plain",
+            b"https verwenden",
+        );
+    };
+    write!(
+        tcp,
+        "HTTP/1.1 301 Moved Permanently\r\nLocation: https://{host}{path}\r\nContent-Length: \
+         0\r\nConnection: close\r\n\r\n"
+    )?;
+    tcp.flush()
+}
+
+fn websocket(stream: Prefixed, tx: Sender<Cmd>, id: u64, authorized: bool) -> io::Result<()> {
     use tungstenite::{Error, Message};
-    stream.set_read_timeout(None)?;
     let mut ws = tungstenite::accept(stream).map_err(|e| io::Error::other(e.to_string()))?;
     // kurze Lesezeit: dazwischen werden die ausgehenden Nachrichten verschickt
     ws.get_ref()
+        .inner
+        .tcp()
         .set_read_timeout(Some(Duration::from_millis(15)))?;
+    let blocked = |e: &Error| matches!(e, Error::Io(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut));
+    if !authorized {
+        log::debug(&format!("Verbindung {id}: Token fehlt oder falsch"));
+        let msg = ToClient::Denied {
+            reason: "Anmeldung abgelehnt: Token fehlt oder ist falsch (steht beim Start des \
+                     Servers in der Ausgabe)"
+                .into(),
+        };
+        if let Ok(t) = serde_json::to_string(&msg) {
+            let _ = ws.send(Message::Text(t));
+        }
+        let _ = ws.close(None);
+        // Schliessen abwarten (höchstens 1 s)
+        let until = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < until {
+            match ws.read() {
+                Err(e) if blocked(&e) => {}
+                Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+        ws.get_mut().inner.finish();
+        return Ok(());
+    }
     let (otx, orx) = mpsc::sync_channel::<Out>(QUEUE);
     let _ = tx.send(Cmd::Join(id, otx));
     let result = (|| -> io::Result<()> {
@@ -663,11 +952,19 @@ fn websocket(stream: TcpStream, tx: Sender<Cmd>, id: u64) -> io::Result<()> {
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
                 };
-                ws.write(m).map_err(|e| io::Error::other(e.to_string()))?;
+                match ws.write(m) {
+                    Ok(()) => {}
+                    Err(e) if blocked(&e) => {}
+                    Err(e) => return Err(io::Error::other(e.to_string())),
+                }
                 wrote = true;
             }
             if wrote {
-                ws.flush().map_err(|e| io::Error::other(e.to_string()))?;
+                match ws.flush() {
+                    Ok(()) => {}
+                    Err(e) if blocked(&e) => {}
+                    Err(e) => return Err(io::Error::other(e.to_string())),
+                }
             }
             match ws.read() {
                 Ok(Message::Text(t)) => match serde_json::from_str::<ToServer>(&t) {
@@ -678,17 +975,14 @@ fn websocket(stream: TcpStream, tx: Sender<Cmd>, id: u64) -> io::Result<()> {
                 },
                 Ok(Message::Close(_)) => return Ok(()),
                 Ok(_) => {}
-                Err(Error::Io(e))
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) => {}
+                Err(e) if blocked(&e) => {}
                 Err(Error::ConnectionClosed | Error::AlreadyClosed) => return Ok(()),
                 Err(e) => return Err(io::Error::other(e.to_string())),
             }
         }
     })();
     let _ = tx.send(Cmd::Leave(id));
+    ws.get_mut().inner.finish();
     result
 }
 
@@ -706,23 +1000,14 @@ fn content_type(path: &Path) -> &'static str {
     }
 }
 
-fn http(mut stream: TcpStream, web: &Path, path: &str) -> io::Result<()> {
-    // Anfrage verbrauchen (nur GET ohne Inhalt)
-    let mut buf = [0u8; 8192];
-    let mut head = Vec::new();
-    while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() < 65536 {
-        let n = stream.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        head.extend_from_slice(&buf[..n]);
-    }
+/// Datei der Web-Oberfläche ausliefern (Kopf ist schon gelesen; nur GET ohne Inhalt)
+fn http(s: &mut dyn Stream, web: &Path, path: &str) -> io::Result<()> {
     let path = path.split(['?', '#']).next().unwrap_or("/");
     let rel = path.trim_start_matches('/');
     let rel = if rel.is_empty() { "index.html" } else { rel };
-    // nur Dateien direkt im Web-Verzeichnis bzw. darunter, ohne „..“
+    // nur Dateien im Web-Verzeichnis bzw. darunter, ohne „..“ und versteckte Dateien
     if rel.split('/').any(|p| p == ".." || p.starts_with('.')) {
-        return http_reply(stream, "404 Not Found", "text/plain", b"nicht gefunden");
+        return http_reply(s, "404 Not Found", "text/plain", b"nicht gefunden");
     }
     let file = web.join(rel);
     match std::fs::read(&file) {
@@ -736,10 +1021,10 @@ fn http(mut stream: TcpStream, web: &Path, path: &str) -> io::Result<()> {
                 );
                 body = html.into_bytes();
             }
-            http_reply(stream, "200 OK", content_type(&file), &body)
+            http_reply(s, "200 OK", content_type(&file), &body)
         }
         Err(_) if rel == "index.html" => http_reply(
-            stream,
+            s,
             "503 Service Unavailable",
             "text/plain; charset=utf-8",
             format!(
@@ -748,17 +1033,52 @@ fn http(mut stream: TcpStream, web: &Path, path: &str) -> io::Result<()> {
             )
             .as_bytes(),
         ),
-        Err(_) => http_reply(stream, "404 Not Found", "text/plain", b"nicht gefunden"),
+        Err(_) => http_reply(s, "404 Not Found", "text/plain", b"nicht gefunden"),
     }
 }
 
-fn http_reply(mut stream: TcpStream, status: &str, ctype: &str, body: &[u8]) -> io::Result<()> {
+fn http_reply(s: &mut dyn Stream, status: &str, ctype: &str, body: &[u8]) -> io::Result<()> {
     write!(
-        stream,
+        s,
         "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: \
          no-cache\r\nConnection: close\r\n\r\n",
         body.len()
     )?;
-    stream.write_all(body)?;
-    stream.flush()
+    s.write_all(body)?;
+    s.flush()?;
+    s.finish();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_and_token() {
+        for (a, l) in [
+            ("127.0.0.1", true),
+            ("192.168.10.109", true),
+            ("10.1.2.3", true),
+            ("172.20.0.1", true),
+            ("100.101.0.1", true),
+            ("8.8.8.8", false),
+            ("::1", true),
+            ("fd00::1", true),
+            ("fe80::1", true),
+            ("2001:db8::1", false),
+            ("::ffff:192.168.1.1", true),
+        ] {
+            assert_eq!(is_local(a.parse().unwrap()), l, "{a}");
+        }
+        assert_eq!(token_of("/ws?token=abc&x=1"), Some("abc"));
+        assert_eq!(token_of("/ws?x=1&token=abc"), Some("abc"));
+        assert_eq!(token_of("/ws"), None);
+        assert!(same("abc", "abc"));
+        assert!(!same("abc", "abd"));
+        assert!(!same("abc", "ab"));
+        let h = "GET / HTTP/1.1\r\nHost: x:1\r\nUpgrade: websocket\r\n\r\n";
+        assert_eq!(header(h, "upgrade"), Some("websocket"));
+        assert_eq!(header(h, "HOST"), Some("x:1"));
+    }
 }

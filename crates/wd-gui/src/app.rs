@@ -47,6 +47,8 @@ pub struct AppOptions {
     pub monitor: Option<String>,
     /// WLAN-Quelle: "demo" oder "system"
     pub wifi: Option<String>,
+    /// Zugangs-Token des Servers (Quelle „Server“)
+    pub token: Option<String>,
     /// Sweep-Bereich (MHz) für das Startband
     pub range: Option<(f64, f64)>,
     /// gespeicherte Einstellungen ignorieren
@@ -152,11 +154,17 @@ impl WdApp {
                 cfg.e310.host = h.trim().to_string();
             }
         }
+        if let Some(t) = &opts.token {
+            cfg.server_token = t.trim().to_string();
+        }
         // im Browser vom WifiDiver-Server geladen: mit ihm verbinden
         #[cfg(target_arch = "wasm32")]
-        if let Some(addr) = served_by_server() {
+        if let Some((addr, token)) = served_by_server() {
             cfg.source = SourceKind::Server.key().into();
             cfg.server_addr = addr;
+            if let Some(t) = token {
+                cfg.server_token = t;
+            }
             cfg.running = true;
             cfg.wifi.source = "server".into();
         }
@@ -170,6 +178,8 @@ impl WdApp {
         let mut src = Sources::new(SourceKind::from_key(&cfg.source));
         src.demo_rate = cfg.demo_rate;
         src.remote.addr = cfg.server_addr.clone();
+        src.remote.token = cfg.server_token.clone();
+        src.remote.pin = cfg.server_pin.clone();
         #[cfg(not(target_arch = "wasm32"))]
         {
             src.e310.settings = cfg.e310.clone();
@@ -716,31 +726,7 @@ impl WdApp {
         let now = self.now();
         let running = self.src.running();
         let r = &mut self.src.remote;
-        grid(ui, "server", |ui| {
-            ui.label("Adresse");
-            ui.add_enabled(
-                !running,
-                egui::TextEdit::singleline(&mut r.addr)
-                    .hint_text(format!("host:{}", crate::proto::DEFAULT_PORT))
-                    .desired_width(140.0),
-            )
-            .on_hover_text("Rechner mit „wifidiver --server“, z.B. 192.168.1.5 oder host:8090")
-            .on_disabled_hover_text("Zum Ändern stoppen");
-            ui.end_row();
-            ui.label("Verbindung");
-            let (t, c) = if r.connected {
-                ("verbunden".to_string(), Color32::from_rgb(110, 200, 110))
-            } else if !r.error.is_empty() {
-                (r.error.clone(), Color32::from_rgb(224, 160, 64))
-            } else if running {
-                ("verbinde …".to_string(), Color32::GRAY)
-            } else {
-                ("getrennt (Start verbindet)".to_string(), Color32::GRAY)
-            };
-            ui.add(egui::Label::new(RichText::new(t).color(c)).wrap());
-            ui.end_row();
-        });
-        self.cfg.server_addr = r.addr.clone();
+        grid(ui, "server", |ui| server_conn_rows(ui, r, running));
         let Some(st) = r.status.clone().filter(|_| r.connected) else {
             return;
         };
@@ -982,18 +968,7 @@ impl WdApp {
             }
             ui.end_row();
             if w.is_server() && self.src.kind != SourceKind::Server {
-                ui.label("Server");
-                let r = &mut self.src.remote;
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut r.addr)
-                        .hint_text(format!("host:{}", crate::proto::DEFAULT_PORT))
-                        .desired_width(140.0),
-                );
-                if resp.lost_focus() && r.addr != self.cfg.server_addr {
-                    self.cfg.server_addr = r.addr.clone();
-                    r.close(); // mit der neuen Adresse neu verbinden
-                }
-                ui.end_row();
+                server_conn_rows(ui, &mut self.src.remote, true);
             }
             if !w.is_demo()
                 && !w.is_monitor()
@@ -1078,6 +1053,16 @@ impl WdApp {
     /// WLAN über den Server: Verbindung mitbenutzen bzw. selbst halten, Nachrichten weiterreichen
     fn wifi_remote(&mut self, now: f64) {
         let r = &mut self.src.remote;
+        // Verbindungsangaben speichern (Fingerabdruck wird beim ersten Verbinden gemerkt)
+        for (c, v) in [
+            (&mut self.cfg.server_addr, &r.addr),
+            (&mut self.cfg.server_token, &r.token),
+            (&mut self.cfg.server_pin, &r.pin),
+        ] {
+            if c != v {
+                c.clone_from(v);
+            }
+        }
         r.want_wifi = self.wifi.is_server();
         if !r.want_wifi && self.src.kind != SourceKind::Server && r.connected {
             r.close();
@@ -1883,19 +1868,100 @@ fn uhd_ui(ui: &mut egui::Ui, s: &mut UhdSettings, running: bool) {
     }
 }
 
-/// Im Browser: wurde die Seite vom WifiDiver-Server ausgeliefert? Dann dessen Adresse.
+/// Zeilen „Adresse“, „Token“, „Zertifikat“ (nativ) und „Verbindung“ für die Server-Verbindung
+fn server_conn_rows(ui: &mut egui::Ui, r: &mut crate::remote::Remote, running: bool) {
+    let mut changed = false;
+    ui.label("Adresse");
+    let resp = ui
+        .add(
+            egui::TextEdit::singleline(&mut r.addr)
+                .hint_text(format!("host:{}", crate::proto::DEFAULT_PORT))
+                .desired_width(140.0),
+        )
+        .on_hover_text(
+            "Rechner mit „wifidiver --server“, z.B. 192.168.1.5 oder host:8090\n\
+             ohne TLS (--no-tls): ws://host:8090",
+        );
+    changed |= resp.lost_focus();
+    ui.end_row();
+    ui.label("Token");
+    let resp = ui
+        .add(
+            egui::TextEdit::singleline(&mut r.token)
+                .password(true)
+                .hint_text("aus der Ausgabe des Servers")
+                .desired_width(140.0),
+        )
+        .on_hover_text("Steht beim Start des Servers in der Ausgabe (und in ~/.local/share/wifidiver/server-token)");
+    changed |= resp.lost_focus();
+    ui.end_row();
+    #[cfg(not(target_arch = "wasm32"))]
+    if !r.pin.is_empty() {
+        ui.label("Zertifikat");
+        ui.horizontal(|ui| {
+            ui.weak(format!("{} …", &r.pin[..r.pin.len().min(17)]))
+                .on_hover_text(format!(
+                    "SHA-256 des Server-Zertifikats, beim ersten Verbinden gemerkt:\n{}\n\
+                     Muss mit der Ausgabe des Servers übereinstimmen.",
+                    r.pin
+                ));
+            if ui
+                .small_button("vergessen")
+                .on_hover_text("Nur wenn der Server ein neues Zertifikat hat")
+                .clicked()
+            {
+                r.pin.clear();
+                changed = true;
+            }
+        });
+        ui.end_row();
+    }
+    // nur bei geänderten Angaben neu verbinden
+    if changed && r.settings_changed() {
+        r.reconnect();
+    }
+    ui.label("Verbindung");
+    let (t, c) = if r.connected {
+        ("verbunden".to_string(), Color32::from_rgb(110, 200, 110))
+    } else if !r.error.is_empty() {
+        (r.error.clone(), Color32::from_rgb(224, 160, 64))
+    } else if running {
+        ("verbinde …".to_string(), Color32::GRAY)
+    } else {
+        ("getrennt (Start verbindet)".to_string(), Color32::GRAY)
+    };
+    ui.add(egui::Label::new(RichText::new(t).color(c)).wrap());
+    ui.end_row();
+}
+
+/// Im Browser: wurde die Seite vom WifiDiver-Server ausgeliefert? Dann dessen Adresse und ein
+/// Token aus der Adresszeile (`?token=…`, wird danach aus der Adresszeile entfernt).
 #[cfg(target_arch = "wasm32")]
-fn served_by_server() -> Option<String> {
+fn served_by_server() -> Option<(String, Option<String>)> {
     let w = web_sys::window()?;
     let d = w.document()?;
     d.query_selector("meta[name='wifidiver-server']").ok()??;
     let loc = w.location();
     let host = loc.host().ok()?;
-    Some(if loc.protocol().ok()?.as_str() == "https:" {
-        format!("wss://{host}{}", crate::proto::WS_PATH)
+    let scheme = if loc.protocol().ok()?.as_str() == "https:" {
+        "wss"
     } else {
-        host
-    })
+        "ws"
+    };
+    let token = loc.search().ok().and_then(|q| {
+        q.trim_start_matches('?')
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("token="))
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+    });
+    if token.is_some()
+        && let Ok(h) = w.history()
+    {
+        let path = loc.pathname().unwrap_or_else(|_| "/".into());
+        let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&path));
+    }
+    Some((format!("{scheme}://{host}{}", crate::proto::WS_PATH), token))
 }
 
 fn grid(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {

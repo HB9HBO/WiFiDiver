@@ -84,6 +84,10 @@ pub struct Settings {
     pub overlays: std::collections::BTreeSet<String>,
     /// Adresse des WifiDiver-Servers (Quelle „Server“), z.B. 192.168.1.5:8090
     pub server_addr: String,
+    /// Zugangs-Token des Servers
+    pub server_token: String,
+    /// nativ: SHA-256 des Server-Zertifikats (beim ersten Verbinden gemerkt)
+    pub server_pin: String,
 }
 
 impl Default for Settings {
@@ -123,6 +127,8 @@ impl Default for Settings {
             detect_marks: true,
             detect_marks_wlan: false,
             server_addr: String::new(),
+            server_token: String::new(),
+            server_pin: String::new(),
             overlays: wd_core::overlays::DEFAULT_ON
                 .iter()
                 .map(|s| s.to_string())
