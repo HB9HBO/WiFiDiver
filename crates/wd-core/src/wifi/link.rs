@@ -7,6 +7,7 @@ use super::details::Section;
 
 /// Datenrate eines Pakets (nl80211 rate_info)
 #[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RateInfo {
     /// in 100 kbit/s
     pub rate: u32,
@@ -78,6 +79,7 @@ impl RateInfo {
 
 /// Angaben zum verbundenen AP aus Sicht dieses Geräts (nl80211 station info)
 #[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct StationInfo {
     pub mac: Mac,
     pub inactive_ms: Option<u32>,
@@ -105,6 +107,7 @@ pub struct StationInfo {
 
 /// Kanalmessung (nl80211 survey) des benutzten Kanals
 #[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SurveyInfo {
     pub freq: u32,
     pub noise: Option<i8>,
@@ -115,6 +118,7 @@ pub struct SurveyInfo {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LinkInfo {
     pub iface: String,
     pub ssid: String,

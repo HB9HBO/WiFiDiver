@@ -13,7 +13,8 @@ use wd_core::wifi::ssid_list::{self, SsidMode};
 use wd_core::wifi::{AccessPoint, Mac, demo::DemoWifi};
 
 use crate::history::{self, History};
-use crate::monitor_ui::{MonitorSettings, MonitorUi};
+use crate::monitor_ui::{MonitorSettings, MonitorUi, RemoteMon};
+use crate::proto::{RemoteIface, Status, ToServer, WifiMsg};
 
 use crate::spectrum::Spectrum;
 use crate::view::FreqView;
@@ -21,7 +22,7 @@ use crate::view::FreqView;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WifiSettings {
-    /// "demo" oder "system"
+    /// "demo", "system", "monitor" oder "server"
     pub source: String,
     /// leer = automatisch
     pub iface: String,
@@ -139,6 +140,12 @@ pub struct Wifi {
     scanner: Option<wd_wifi::WifiScanner>,
     #[cfg(not(target_arch = "wasm32"))]
     pub ifaces: Vec<wd_wifi::IfaceInfo>,
+    /// Quelle „Server“: empfangene Nachrichten, zu sendende Befehle, Zustand von dort
+    pub inbox: Vec<WifiMsg>,
+    outbox: Vec<ToServer>,
+    pub remote_ifaces: Vec<RemoteIface>,
+    remote_held: bool,
+    remote_connected: bool,
 }
 
 impl Wifi {
@@ -165,13 +172,107 @@ impl Wifi {
             scanner: None,
             #[cfg(not(target_arch = "wasm32"))]
             ifaces: Vec::new(),
+            inbox: Vec::new(),
+            outbox: Vec::new(),
+            remote_ifaces: Vec::new(),
+            remote_held: false,
+            remote_connected: false,
         };
         w.restart();
         w
     }
 
     pub fn is_demo(&self) -> bool {
-        cfg!(target_arch = "wasm32") || !matches!(self.cfg.source.as_str(), "system" | "monitor")
+        !self.is_server()
+            && (cfg!(target_arch = "wasm32")
+                || !matches!(self.cfg.source.as_str(), "system" | "monitor"))
+    }
+
+    /// Scan und Monitormodus laufen am WifiDiver-Server
+    pub fn is_server(&self) -> bool {
+        self.cfg.source == "server"
+    }
+
+    fn wifi_cmd(&self, on: bool) -> ToServer {
+        ToServer::Wifi {
+            on,
+            iface: self.cfg.iface.clone(),
+            interval_s: self.cfg.interval_s,
+            paused: self.cfg.paused,
+        }
+    }
+
+    /// Verbindung zum Server (neu) hergestellt: Scan dort einschalten
+    pub fn on_reconnect(&mut self) {
+        if self.is_server() {
+            self.outbox.push(self.wifi_cmd(true));
+        }
+    }
+
+    /// Zustand vom Server übernehmen (jedes Bild)
+    pub fn server_status(&mut self, connected: bool, st: Option<&Status>) {
+        if !self.is_server() {
+            return;
+        }
+        if connected != self.remote_connected {
+            self.remote_connected = connected;
+            if !connected {
+                self.status = "Server nicht verbunden".into();
+            }
+        }
+        let Some(st) = st.filter(|_| connected) else {
+            return;
+        };
+        if self.remote_ifaces != st.wifi_ifaces {
+            self.remote_ifaces = st.wifi_ifaces.clone();
+        }
+        self.remote_held = st.mon_running;
+        if let Some(r) = &mut self.mon.remote
+            && r.deferred
+            && !self.remote_ifaces.is_empty()
+        {
+            r.deferred = false;
+            r.ifaces.clone_from(&self.remote_ifaces);
+            let c = self.cfg.monitor.clone();
+            self.mon.start(&c);
+        }
+        if let Some(r) = &mut self.mon.remote {
+            r.ifaces.clone_from(&self.remote_ifaces);
+            if r.running != st.mon_running {
+                r.running = st.mon_running;
+                if !st.mon_running && !st.mon_error.is_empty() {
+                    self.mon.error = st.mon_error.clone();
+                }
+            }
+        }
+    }
+
+    /// Befehle an den Server (auch die des Monitormodus)
+    pub fn take_outbox(&mut self) -> Vec<ToServer> {
+        let mut v = std::mem::take(&mut self.outbox);
+        if let Some(r) = &mut self.mon.remote {
+            v.append(&mut r.outbox);
+        }
+        v
+    }
+
+    /// Interfaces zur Auswahl: (Name, steht im Monitormodus)
+    pub fn iface_list(&self) -> Vec<(String, bool)> {
+        if self.is_server() {
+            return self
+                .remote_ifaces
+                .iter()
+                .map(|i| (i.name.clone(), i.monitor))
+                .collect();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        return self
+            .ifaces
+            .iter()
+            .map(|i| (i.name.clone(), i.monitor))
+            .collect();
+        #[cfg(target_arch = "wasm32")]
+        Vec::new()
     }
 
     /// Tabelle aus dem Monitormodus füllen?
@@ -188,11 +289,26 @@ impl Wifi {
         self.status.clear();
         self.error.clear();
         self.next_demo = 0.0;
+        self.inbox.clear();
+        if self.is_server() {
+            if self.mon.remote.is_none() {
+                self.mon.stop();
+                self.mon.remote = Some(RemoteMon::default());
+                self.mon.snap = None;
+            }
+            self.outbox.push(self.wifi_cmd(true));
+            self.status = "verbinde mit dem Server …".into();
+        } else if self.mon.remote.is_some() {
+            // Scan am Server aus; ein dort laufender Monitormodus läuft weiter
+            self.outbox.push(self.wifi_cmd(false));
+            self.mon.remote = None;
+            self.mon.snap = None;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.scanner = None;
             self.ifaces = wd_wifi::interfaces();
-            if !self.is_demo() && !self.is_monitor() {
+            if !self.is_demo() && !self.is_monitor() && !self.is_server() {
                 self.scanner = Some(wd_wifi::WifiScanner::start(
                     &self.cfg.iface,
                     self.cfg.interval_s,
@@ -204,12 +320,18 @@ impl Wifi {
 
     /// Scan wegen des Monitormodus angehalten (System-Scan als Quelle)
     pub fn scan_held_by_monitor(&self) -> bool {
+        if self.is_server() {
+            return self.remote_held;
+        }
         self.paused_by_monitor && !self.is_demo() && !self.is_monitor()
     }
 
     /// Pause durch den Benutzer (wird gespeichert)
     pub fn set_paused(&mut self, p: bool) {
         self.cfg.paused = p;
+        if self.is_server() {
+            self.outbox.push(self.wifi_cmd(true));
+        }
         self.apply_pause();
     }
 
@@ -223,6 +345,9 @@ impl Wifi {
 
     pub fn set_interval(&mut self, s: f32) {
         self.cfg.interval_s = s;
+        if self.is_server() {
+            self.outbox.push(self.wifi_cmd(true));
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(sc) = &self.scanner {
             sc.set_interval(s);
@@ -232,6 +357,9 @@ impl Wifi {
     pub fn set_iface(&mut self, name: String) {
         self.cfg.iface = name;
         self.aps.clear();
+        if self.is_server() {
+            self.outbox.push(self.wifi_cmd(true));
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(sc) = &self.scanner {
             sc.set_iface(&self.cfg.iface);
@@ -240,9 +368,19 @@ impl Wifi {
 
     /// Neue Ergebnisse abholen; `true`, wenn sich die Liste geändert hat
     pub fn poll(&mut self, now: f64) -> bool {
+        // vom Server: Monitormodus an dessen Anzeige, der Rest unten
+        let mut remote_msgs = Vec::new();
+        for m in std::mem::take(&mut self.inbox) {
+            match (m, &mut self.mon.remote) {
+                (WifiMsg::Snapshot(s), Some(r)) => r.inbox.push(Ok(s)),
+                (WifiMsg::MonEnd(e), Some(r)) => r.inbox.push(Err(e)),
+                (m, _) => remote_msgs.push(m),
+            }
+        }
         let mut mon_changed = false;
         if let Some(samples) = self.mon.poll(now) {
             self.history.add_samples(&samples);
+            mon_changed = self.is_server();
             if self.is_monitor()
                 && let Some(s) = &self.mon.snap
             {
@@ -266,6 +404,47 @@ impl Wifi {
         }
         if self.is_monitor() {
             return mon_changed;
+        }
+        if self.is_server() {
+            let mut changed = false;
+            for m in remote_msgs {
+                match m {
+                    WifiMsg::Aps { iface, aps } => {
+                        self.history.add_scan(&aps, now);
+                        self.aps = aps;
+                        self.iface = iface;
+                        self.scans += 1;
+                        self.error.clear();
+                        changed = true;
+                    }
+                    WifiMsg::Status(s) => self.status = s,
+                    WifiMsg::Link(l) => self.conn.push(*l),
+                    WifiMsg::Error(e) => {
+                        self.error = e;
+                        self.aps.clear();
+                        changed = true;
+                    }
+                    WifiMsg::Snapshot(_) | WifiMsg::MonEnd(_) => {}
+                }
+            }
+            // Monitormodus am Server: Scan ist dort angehalten, Netze aus dem Monitor
+            if mon_changed
+                && self.remote_held
+                && let Some(s) = &self.mon.snap
+            {
+                self.aps = s
+                    .bss
+                    .iter()
+                    .filter_map(|(_, b)| b.ap.clone().filter(|_| b.signal.is_some()))
+                    .collect();
+                self.history.add_scan_missing(&self.aps, now);
+                self.status = format!("Monitormodus am Server ({} Netze)", self.aps.len());
+                changed = true;
+            }
+            if self.remote_connected && self.status.starts_with("verbinde") {
+                self.status.clear();
+            }
+            return changed;
         }
         if self.is_demo() {
             // Demo-Verbindung: jede Sekunde neue Zähler
@@ -439,10 +618,7 @@ impl Wifi {
                 None
             }
             Tab::Monitor => {
-                #[cfg(not(target_arch = "wasm32"))]
-                let ifaces: Vec<String> = self.ifaces.iter().map(|i| i.name.clone()).collect();
-                #[cfg(target_arch = "wasm32")]
-                let ifaces: Vec<String> = Vec::new();
+                let ifaces: Vec<String> = self.iface_list().into_iter().map(|i| i.0).collect();
                 let names: std::collections::HashMap<Mac, String> = self
                     .aps
                     .iter()
@@ -632,6 +808,8 @@ impl Wifi {
             ui.label(egui::RichText::new(title).strong());
             ui.weak(if self.is_demo() {
                 "Demo-Verbindung startet …"
+            } else if self.is_server() {
+                "Verbindung des Servers – wird jede Sekunde dort abgefragt."
             } else {
                 "Die Verbindung wird jede Sekunde über nl80211 abgefragt (ohne besondere Rechte)."
             });

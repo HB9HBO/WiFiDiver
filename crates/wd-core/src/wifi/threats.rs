@@ -30,6 +30,7 @@ const KEEP_S: f64 = 3600.0;
 const MAX_INCIDENTS: usize = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Kind {
     Deauth,
     Disassoc,
@@ -72,6 +73,7 @@ pub fn reason_text(code: u16) -> String {
 
 /// Ziel eines Ereignisses: Client/Netz (MAC) oder gesuchte SSID (Karma)
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Target {
     Mac(Mac),
     Ssid(String),
@@ -148,6 +150,7 @@ impl Inc {
 
 /// Ereignis für die Anzeige
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ThreatEvent {
     pub kind: Kind,
     pub bssid: Mac,

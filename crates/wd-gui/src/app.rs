@@ -104,6 +104,8 @@ pub struct WdApp {
     stats: Stats,
     /// Signalerkennung
     clf: Classifier,
+    /// zuletzt gesehene Verbindungszahl des Servers (WLAN-Befehle danach erneut senden)
+    remote_opened: u64,
     findings: Vec<Finding>,
     next_findings: f64,
     /// Wasserfallzeile ohne Offset (Eingang der Erkennung)
@@ -156,6 +158,7 @@ impl WdApp {
             cfg.source = SourceKind::Server.key().into();
             cfg.server_addr = addr;
             cfg.running = true;
+            cfg.wifi.source = "server".into();
         }
         if let Some(k) = opts.source {
             cfg.source = k.key().into();
@@ -199,6 +202,7 @@ impl WdApp {
             restart_at: None,
             stats: Stats::default(),
             clf: Classifier::new(band, cfg.detect_thr),
+            remote_opened: 0,
             findings: Vec::new(),
             next_findings: 0.0,
             raw_row: Vec::new(),
@@ -787,7 +791,6 @@ impl WdApp {
             "hackrf" => {
                 let mut s = st.hackrf.clone();
                 hackrf_ui(ui, &mut s, st.running);
-                ui.weak("Änderungen starten hackrf_sweep am Server neu.");
                 if s != st.hackrf {
                     changed = Some(ToServer::Hackrf { s });
                 }
@@ -953,6 +956,8 @@ impl WdApp {
             egui::ComboBox::from_id_salt("wlan_quelle")
                 .selected_text(if w.is_demo() {
                     "Demo"
+                } else if w.is_server() {
+                    "Server (Netz)"
                 } else if w.is_monitor() {
                     "Monitormodus"
                 } else {
@@ -964,6 +969,11 @@ impl WdApp {
                     #[cfg(target_os = "linux")]
                     ui.selectable_value(&mut src, "monitor".to_string(), "Monitormodus")
                         .on_hover_text("Netze aus dem Monitormodus (Reiter Monitor starten)");
+                    ui.selectable_value(&mut src, "server".to_string(), "Server (Netz)")
+                        .on_hover_text(
+                            "Scan, Verbindung und Monitormodus am WifiDiver-Server \
+                             (Adresse wie bei der SDR-Quelle „Server“)",
+                        );
                     ui.selectable_value(&mut src, "demo".to_string(), "Demo");
                 });
             if src != w.cfg.source {
@@ -971,8 +981,24 @@ impl WdApp {
                 restart = true;
             }
             ui.end_row();
-            #[cfg(not(target_arch = "wasm32"))]
-            if !w.is_demo() && !w.is_monitor() {
+            if w.is_server() && self.src.kind != SourceKind::Server {
+                ui.label("Server");
+                let r = &mut self.src.remote;
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut r.addr)
+                        .hint_text(format!("host:{}", crate::proto::DEFAULT_PORT))
+                        .desired_width(140.0),
+                );
+                if resp.lost_focus() && r.addr != self.cfg.server_addr {
+                    self.cfg.server_addr = r.addr.clone();
+                    r.close(); // mit der neuen Adresse neu verbinden
+                }
+                ui.end_row();
+            }
+            if !w.is_demo()
+                && !w.is_monitor()
+                && (w.is_server() || cfg!(not(target_arch = "wasm32")))
+            {
                 ui.label("Interface");
                 let mut iface = w.cfg.iface.clone();
                 let shown = if iface.is_empty() {
@@ -988,14 +1014,14 @@ impl WdApp {
                     .selected_text(shown)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut iface, String::new(), "automatisch");
-                        for i in &w.ifaces {
-                            let label = if i.monitor {
-                                format!("{} (Monitor)", i.name)
+                        for (name, monitor) in w.iface_list() {
+                            let label = if monitor {
+                                format!("{name} (Monitor)")
                             } else {
-                                i.name.clone()
+                                name.clone()
                             };
-                            ui.add_enabled_ui(!i.monitor, |ui| {
-                                ui.selectable_value(&mut iface, i.name.clone(), label);
+                            ui.add_enabled_ui(!monitor, |ui| {
+                                ui.selectable_value(&mut iface, name, label);
                             });
                         }
                     });
@@ -1038,12 +1064,37 @@ impl WdApp {
             );
             ui.end_row();
         });
-        #[cfg(not(target_arch = "wasm32"))]
-        if !w.is_demo() && ui.small_button("Interfaces neu suchen").clicked() {
+        if !w.is_demo()
+            && (w.is_server() || cfg!(not(target_arch = "wasm32")))
+            && ui.small_button("Interfaces neu suchen").clicked()
+        {
             restart = true;
         }
         if restart {
             w.restart();
+        }
+    }
+
+    /// WLAN über den Server: Verbindung mitbenutzen bzw. selbst halten, Nachrichten weiterreichen
+    fn wifi_remote(&mut self, now: f64) {
+        let r = &mut self.src.remote;
+        r.want_wifi = self.wifi.is_server();
+        if !r.want_wifi && self.src.kind != SourceKind::Server && r.connected {
+            r.close();
+        }
+        if r.want_wifi && self.src.kind != SourceKind::Server {
+            // sonst holt `Sources::poll` die Nachrichten ab
+            let mut rows = Vec::new();
+            r.poll(now, &mut rows);
+        }
+        if r.opened != self.remote_opened {
+            self.remote_opened = r.opened;
+            self.wifi.on_reconnect();
+        }
+        self.wifi.inbox.append(&mut r.wifi_in);
+        self.wifi.server_status(r.connected, r.status.as_ref());
+        if self.wifi.is_server() && !r.connected && !r.error.is_empty() {
+            self.wifi.status = format!("Server: {}", r.error);
         }
     }
 
@@ -1547,8 +1598,12 @@ impl eframe::App for WdApp {
                 .size_range(240.0..=520.0)
                 .show(ui, |ui| self.side_panel(ui));
         }
+        self.wifi_remote(now);
         if self.wifi.poll(now) {
             self.clf.set_aps(&self.wifi.aps);
+        }
+        for c in self.wifi.take_outbox() {
+            self.src.remote.send(&c);
         }
         if self.cfg.detect && now >= self.next_findings {
             self.next_findings = now + 0.5;

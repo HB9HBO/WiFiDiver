@@ -31,6 +31,7 @@ fn ema(old: Option<f32>, new: f32, a: f32) -> f32 {
 
 /// Ein Netz (BSSID), wie es im Monitormodus gehört wurde
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BssStat {
     pub ssid: String,
     /// Beacon ohne SSID
@@ -76,6 +77,7 @@ impl BssStat {
 
 /// Ein Client (Station)
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct StaStat {
     /// verbunden mit (zuletzt gesehen)
     pub bssid: Option<Mac>,
@@ -104,6 +106,7 @@ impl StaStat {
 
 /// Messwerte eines Kanals (nur während der Adapter dort hört)
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ChanStat {
     /// geschätzte Belegung in % (gleitend)
     pub busy: Option<f32>,
@@ -119,6 +122,7 @@ pub struct ChanStat {
 
 /// Zustand für die Oberfläche (zweimal pro Sekunde)
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Snapshot {
     pub t: f64,
     pub bss: Vec<(Mac, BssStat)>,

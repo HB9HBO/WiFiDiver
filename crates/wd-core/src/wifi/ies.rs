@@ -19,6 +19,7 @@ pub fn iter_ies(b: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
 
 /// Schlüsselverwaltung (AKM-Suite) aus dem RSN-Element
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Akm {
     Ieee8021x,
     Psk,
@@ -110,6 +111,7 @@ impl Akm {
 
 /// Protected Management Frames
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Pmf {
     #[default]
     None,
@@ -119,6 +121,7 @@ pub enum Pmf {
 
 /// Ausgewertete Beacon-Angaben
 #[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BeaconInfo {
     /// `None` = kein SSID-Element, `Some("")` = versteckt
     pub ssid: Option<String>,

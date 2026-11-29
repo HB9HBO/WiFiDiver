@@ -57,10 +57,11 @@ fn main() -> eframe::Result {
             }
             "--web" => srv.web = val().into(),
             "--wifi" => {
-                opts.wifi = Some(if val() == "demo" {
-                    "demo".into()
-                } else {
-                    "system".into()
+                opts.wifi = Some(match val().as_str() {
+                    "demo" => "demo".into(),
+                    "server" => "server".into(),
+                    "monitor" => "monitor".into(),
+                    _ => "system".into(),
                 })
             }
             "--range" => {
@@ -81,7 +82,7 @@ fn main() -> eframe::Result {
             }
             "-h" | "--help" => {
                 println!(
-                    "wifidiver [--renderer glow|wgpu] [--fps N] [--rate SWEEPS/S] [--band 2.4|5|6] [--source demo|hackrf|uhd|e310|server] [--host ADRESSE] [--range MIN:MAX] [--wifi demo|system] [--scale 1.25|125%] [--details BSSID] [--tab netze|verlauf|details|verbindung|monitor] [--monitor IFACE] [--reset] [--seconds N [--screenshot DATEI.ppm]]\n\
+                    "wifidiver [--renderer glow|wgpu] [--fps N] [--rate SWEEPS/S] [--band 2.4|5|6] [--source demo|hackrf|uhd|e310|server] [--host ADRESSE] [--range MIN:MAX] [--wifi demo|system|server] [--scale 1.25|125%] [--details BSSID] [--tab netze|verlauf|details|verbindung|monitor] [--monitor IFACE] [--reset] [--seconds N [--screenshot DATEI.ppm]]\n\
                      wifidiver --server [--listen [ADRESSE:]PORT] [--web DIST-VERZEICHNIS]\n\
                      Angegebene Optionen haben Vorrang vor den gespeicherten Einstellungen.\n\
                      --reset:   mit Standardwerten starten, nichts speichern\n\

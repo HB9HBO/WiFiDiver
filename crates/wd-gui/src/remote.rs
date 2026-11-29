@@ -3,7 +3,7 @@
 use ewebsock::{WsEvent, WsMessage, WsReceiver, WsSender};
 use wd_core::Sweep;
 
-use crate::proto::{self, Status, ToClient, ToServer};
+use crate::proto::{self, Status, ToClient, ToServer, WifiMsg};
 
 /// Wartezeit vor einem neuen Verbindungsversuch (s)
 const RETRY_S: f64 = 2.0;
@@ -20,6 +20,14 @@ pub struct Remote {
     pub error: String,
     /// soll verbunden sein (Quelle gestartet)
     want: bool,
+    /// WLAN über den Server gewünscht (verbindet auch ohne SDR-Quelle „Server“)
+    pub want_wifi: bool,
+    /// empfangene WLAN-Nachrichten (holt die WLAN-Seite ab)
+    pub wifi_in: Vec<WifiMsg>,
+    /// zählt hergestellte Verbindungen (danach Befehle erneut senden)
+    pub opened: u64,
+    /// vor dem Verbindungsaufbau gegebene Befehle (werden danach gesendet)
+    pending: Vec<String>,
     next_try: f64,
     /// Bereich des letzten Starts (nach dem Wiederverbinden erneut senden)
     start: Option<(f64, f64)>,
@@ -37,6 +45,10 @@ impl Default for Remote {
             status: None,
             error: String::new(),
             want: false,
+            want_wifi: false,
+            wifi_in: Vec::new(),
+            opened: 0,
+            pending: Vec::new(),
             next_try: 0.0,
             start: None,
             last_edit: f64::NEG_INFINITY,
@@ -75,19 +87,32 @@ impl Remote {
         }
     }
 
+    /// SDR-Quelle „Server“ beenden; die Verbindung bleibt, solange das WLAN sie braucht
     pub fn disconnect(&mut self) {
         self.want = false;
         self.start = None;
-        self.conn = None; // schliesst die Verbindung; die Quelle am Server läuft weiter
+        if !self.want_wifi {
+            self.close();
+        }
+    }
+
+    /// Verbindung schliessen; die Quellen am Server laufen weiter
+    pub fn close(&mut self) {
+        self.pending.clear();
+        self.conn = None;
         self.connected = false;
         self.status = None;
     }
 
+    /// Befehl senden; vor dem Verbindungsaufbau vormerken (höchstens einige)
     pub fn send(&mut self, cmd: &ToServer) {
-        if let (Some((tx, _)), true) = (self.conn.as_mut(), self.connected)
-            && let Ok(t) = serde_json::to_string(cmd)
-        {
-            tx.send(WsMessage::Text(t));
+        let Ok(t) = serde_json::to_string(cmd) else {
+            return;
+        };
+        match (self.conn.as_mut(), self.connected) {
+            (Some((tx, _)), true) => tx.send(WsMessage::Text(t)),
+            _ if self.pending.len() < 16 => self.pending.push(t),
+            _ => {}
         }
     }
 
@@ -97,9 +122,9 @@ impl Remote {
         self.start = Some((lo, hi));
         if self.conn.is_none() {
             self.connect(now);
-        } else {
+        } else if self.connected {
             self.send(&ToServer::Start { lo, hi });
-        }
+        } // sonst sendet der Verbindungsaufbau den Bereich
     }
 
     pub fn stop(&mut self) {
@@ -109,7 +134,7 @@ impl Remote {
 
     /// Ereignisse abholen; empfangene Zeilen als Sweeps nach `out`
     pub fn poll(&mut self, now: f64, out: &mut Vec<Sweep>) {
-        if self.want && self.conn.is_none() && now >= self.next_try {
+        if (self.want || self.want_wifi) && self.conn.is_none() && now >= self.next_try {
             self.connect(now);
         }
         let mut lost = false;
@@ -121,8 +146,15 @@ impl Remote {
                     WsEvent::Opened => opened = true,
                     WsEvent::Message(WsMessage::Binary(b)) => {
                         if let Some(s) = proto::decode_row(&b, now) {
-                            out.push(s);
-                            self.rows.push_back(now);
+                            // Zeilen nur, solange die SDR-Quelle „Server“ läuft
+                            if self.want {
+                                out.push(s);
+                                self.rows.push_back(now);
+                            }
+                        } else if let Some(m) = proto::decode_wifi(&b)
+                            && self.want_wifi
+                        {
+                            self.wifi_in.push(m);
                         }
                     }
                     WsEvent::Message(WsMessage::Text(t)) => {
@@ -149,9 +181,15 @@ impl Remote {
         }
         if opened {
             self.connected = true;
+            self.opened += 1;
             self.error.clear();
             if let Some((lo, hi)) = self.start {
                 self.send(&ToServer::Start { lo, hi });
+            }
+            for t in std::mem::take(&mut self.pending) {
+                if let Some((tx, _)) = self.conn.as_mut() {
+                    tx.send(WsMessage::Text(t));
+                }
             }
         }
         if lost {

@@ -5,6 +5,8 @@
 //!   dem Anzeigeraster), 1 Byte pro Wert in 0,5-dB-Stufen – ca. 300 kbit/s bei 1500 Punkten.
 //! * Server → Oberfläche, Text (JSON): Zustand der Quelle ([`Status`]), alle 0,5 s und nach jeder
 //!   Änderung.
+//! * Server → Oberfläche, binär: WLAN ([`WifiMsg`], postcard) – Scan-Ergebnisse, Verbindung,
+//!   Monitormodus.
 //! * Oberfläche → Server, Text (JSON): Befehle ([`ToServer`]).
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +14,9 @@ use wd_core::Sweep;
 use wd_core::e310::E310Settings;
 use wd_core::hackrf::HackrfSettings;
 use wd_core::uhd::UhdSettings;
+use wd_core::wifi::AccessPoint;
+use wd_core::wifi::link::LinkInfo;
+use wd_core::wifi::monitor::Snapshot;
 
 /// Pfad des WebSockets
 pub const WS_PATH: &str = "/ws";
@@ -44,6 +49,34 @@ pub enum ToServer {
     DemoRate {
         rate: f32,
     },
+    /// WLAN-Scan am Server ein/aus und einstellen (`iface` leer = automatisch)
+    Wifi {
+        on: bool,
+        iface: String,
+        interval_s: f32,
+        paused: bool,
+    },
+    /// Monitormodus am Server starten (Kanalliste in MHz)
+    MonStart {
+        iface: String,
+        freqs: Vec<u32>,
+        dwell_ms: u32,
+    },
+    MonHop {
+        freqs: Vec<u32>,
+        dwell_ms: u32,
+    },
+    MonStop,
+}
+
+/// WLAN-Interface am Server
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RemoteIface {
+    pub name: String,
+    /// steht im Monitormodus
+    pub monitor: bool,
+    /// für den Monitormodus freigegebene Frequenzen (MHz)
+    pub freqs: Vec<u32>,
 }
 
 /// Zustand der Quelle am Server
@@ -68,6 +101,44 @@ pub struct Status {
     pub demo_rate: f32,
     /// angemeldete Oberflächen
     pub clients: usize,
+    pub wifi_ifaces: Vec<RemoteIface>,
+    pub mon_running: bool,
+    /// Grund, warum der Monitormodus endete bzw. nicht startete
+    pub mon_error: String,
+}
+
+/// WLAN-Nachricht des Servers (binär)
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum WifiMsg {
+    /// vollständige Liste eines Scans
+    Aps {
+        iface: String,
+        aps: Vec<AccessPoint>,
+    },
+    /// Hinweis des Scanners, leer = alles normal
+    Status(String),
+    Link(Box<LinkInfo>),
+    Error(String),
+    /// Monitormodus (zweimal pro Sekunde)
+    Snapshot(Box<Snapshot>),
+    /// Monitormodus beendet (Grund)
+    MonEnd(String),
+}
+
+const WIFI_MAGIC: u8 = b'W';
+
+pub fn encode_wifi(m: &WifiMsg) -> Vec<u8> {
+    let mut out = vec![WIFI_MAGIC];
+    // kann nur bei nicht darstellbaren Typen scheitern; die gibt es hier nicht
+    out.extend(postcard::to_allocvec(m).unwrap_or_default());
+    out
+}
+
+pub fn decode_wifi(b: &[u8]) -> Option<WifiMsg> {
+    match b.split_first() {
+        Some((&WIFI_MAGIC, rest)) => postcard::from_bytes(rest).ok(),
+        _ => None,
+    }
 }
 
 /// Nachricht des Servers (Text)
@@ -175,5 +246,34 @@ mod tests {
             serde_json::from_str::<ToClient>(&txt).unwrap(),
             ToClient::Status(_)
         ));
+    }
+
+    #[test]
+    fn wifi_roundtrip() {
+        let aps = wd_core::wifi::demo::DemoWifi::default().scan();
+        let n = aps.len();
+        let b = encode_wifi(&WifiMsg::Aps {
+            iface: "wlan0".into(),
+            aps: aps.clone(),
+        });
+        assert_eq!(b[0], b'W');
+        assert!(decode_row(&b, 0.0).is_none());
+        match decode_wifi(&b) {
+            Some(WifiMsg::Aps { iface, aps: back }) => {
+                assert_eq!(iface, "wlan0");
+                assert_eq!(back.len(), n);
+                assert_eq!(back, aps);
+            }
+            other => panic!("{other:?}"),
+        }
+        let snap = Snapshot {
+            t: 12.5,
+            freq: 2412,
+            ..Default::default()
+        };
+        let b = encode_wifi(&WifiMsg::Snapshot(Box::new(snap)));
+        assert!(
+            matches!(decode_wifi(&b), Some(WifiMsg::Snapshot(s)) if s.t == 12.5 && s.freq == 2412)
+        );
     }
 }

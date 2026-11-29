@@ -11,7 +11,20 @@ use wd_core::wifi::frames::is_unicast;
 use wd_core::wifi::monitor::Snapshot;
 use wd_core::wifi::threats::{Kind, Target};
 
+use crate::proto::{RemoteIface, ToServer};
 use crate::table::{self, Cell, Sort};
+
+/// Monitormodus am Server: Zustand von dort, Befehle dorthin
+#[derive(Default)]
+pub struct RemoteMon {
+    pub running: bool,
+    pub ifaces: Vec<RemoteIface>,
+    /// Schnappschüsse (Ok) bzw. Ende mit Grund (Err)
+    pub inbox: Vec<Result<Box<Snapshot>, String>>,
+    pub outbox: Vec<ToServer>,
+    /// Start gewünscht, aber die Kanäle des Servers sind noch nicht bekannt
+    pub deferred: bool,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -62,6 +75,8 @@ pub struct MonitorUi {
     sel_event: Option<(u32, f64)>,
     /// App-Zeit minus Monitor-Zeit (für den Signalverlauf)
     pub clock_off: f64,
+    /// gesetzt: Monitormodus läuft am Server
+    pub remote: Option<RemoteMon>,
 }
 
 impl Default for MonitorUi {
@@ -77,6 +92,7 @@ impl Default for MonitorUi {
             sorts: [(1, false), (3, true), (4, true), (0, true)],
             sel_event: None,
             clock_off: 0.0,
+            remote: None,
         }
     }
 }
@@ -115,6 +131,9 @@ fn bytes(n: u64) -> String {
 
 impl MonitorUi {
     pub fn running(&self) -> bool {
+        if let Some(r) = &self.remote {
+            return r.running;
+        }
         #[cfg(target_os = "linux")]
         {
             self.backend.as_ref().is_some_and(|b| b.running())
@@ -135,14 +154,23 @@ impl MonitorUi {
 
     /// Frequenzen der gewählten Bänder (für `iface`)
     fn freqs(&mut self, cfg: &MonitorSettings) -> Vec<u32> {
-        #[cfg(target_os = "linux")]
-        if self.allowed_for != cfg.iface {
+        if let Some(r) = &self.remote {
+            self.allowed = r
+                .ifaces
+                .iter()
+                .find(|i| i.name == cfg.iface)
+                .map_or(Vec::new(), |i| i.freqs.clone());
+            self.allowed_for = "\0".into();
+        } else if cfg!(target_os = "linux") && self.allowed_for != cfg.iface {
             self.allowed_for = cfg.iface.clone();
-            self.allowed = if cfg.iface.is_empty() {
-                Vec::new()
-            } else {
-                wd_wifi::monitor::allowed_freqs(&cfg.iface)
-            };
+            #[cfg(target_os = "linux")]
+            {
+                self.allowed = if cfg.iface.is_empty() {
+                    Vec::new()
+                } else {
+                    wd_wifi::monitor::allowed_freqs(&cfg.iface)
+                };
+            }
         }
         self.allowed
             .iter()
@@ -168,6 +196,28 @@ impl MonitorUi {
     pub fn start(&mut self, cfg: &MonitorSettings) {
         self.stop();
         self.snap = None;
+        if self.remote.is_some() {
+            if cfg.iface.is_empty() {
+                self.error = "kein WLAN-Interface gewählt".into();
+                return;
+            }
+            let freqs = self.hop_list(cfg);
+            if let Some(r) = &mut self.remote {
+                if r.ifaces.is_empty() {
+                    r.deferred = true;
+                    self.error = "warte auf den Server …".into();
+                    return;
+                }
+                r.outbox.push(ToServer::MonStart {
+                    iface: cfg.iface.clone(),
+                    freqs,
+                    dwell_ms: cfg.dwell_ms,
+                });
+                r.running = true; // bis der Server etwas anderes meldet
+            }
+            self.error.clear();
+            return;
+        }
         #[cfg(target_os = "linux")]
         {
             if cfg.iface.is_empty() {
@@ -191,15 +241,32 @@ impl MonitorUi {
     }
 
     pub fn stop(&mut self) {
-        #[cfg(target_os = "linux")]
-        if let Some(b) = self.backend.take() {
-            drop(b); // beendet das Hilfsprogramm und stellt das Interface zurück
-            self.error = "gestoppt".into();
+        if let Some(r) = &mut self.remote {
+            if r.running {
+                r.outbox.push(ToServer::MonStop);
+                r.running = false;
+                self.error = "gestoppt".into();
+            }
+        } else {
+            #[cfg(target_os = "linux")]
+            if let Some(b) = self.backend.take() {
+                drop(b); // beendet das Hilfsprogramm und stellt das Interface zurück
+                self.error = "gestoppt".into();
+            }
         }
     }
 
     fn retune(&mut self, cfg: &MonitorSettings) {
         let hops = self.hop_list(cfg);
+        if let Some(r) = &mut self.remote {
+            if r.running {
+                r.outbox.push(ToServer::MonHop {
+                    freqs: hops,
+                    dwell_ms: cfg.dwell_ms,
+                });
+            }
+            return;
+        }
         #[cfg(target_os = "linux")]
         if let Some(b) = &self.backend {
             b.set_hop(&hops, cfg.dwell_ms);
@@ -210,6 +277,24 @@ impl MonitorUi {
     /// Neue Schnappschüsse abholen; gibt die Pegelwerte für den Signalverlauf zurück
     /// (Zeit in App-Sekunden). `None` = nichts Neues.
     pub fn poll(&mut self, now: f64) -> Option<Vec<(f64, Mac, f32)>> {
+        if let Some(r) = &mut self.remote {
+            if r.inbox.is_empty() {
+                return None;
+            }
+            let mut samples = Vec::new();
+            for e in std::mem::take(&mut r.inbox) {
+                match e {
+                    Ok(s) => self.take_snapshot(s, now, &mut samples),
+                    Err(reason) => {
+                        self.error = reason;
+                        if let Some(r) = &mut self.remote {
+                            r.running = false;
+                        }
+                    }
+                }
+            }
+            return Some(samples);
+        }
         #[cfg(target_os = "linux")]
         {
             use wd_wifi::monitor::MonitorEvent;
@@ -217,25 +302,19 @@ impl MonitorUi {
             let mut samples = Vec::new();
             let mut changed = false;
             let mut ended = false;
-            for e in b.poll() {
+            let events = b.poll();
+            let alive = b.running();
+            for e in events {
                 changed = true;
                 match e {
-                    MonitorEvent::Snapshot(mut s) => {
-                        self.clock_off = now - s.t;
-                        samples.extend(
-                            std::mem::take(&mut s.samples)
-                                .into_iter()
-                                .map(|(t, m, v)| (t + self.clock_off, m, v)),
-                        );
-                        self.snap = Some(s);
-                    }
+                    MonitorEvent::Snapshot(s) => self.take_snapshot(s, now, &mut samples),
                     MonitorEvent::End(r) => {
                         self.error = r;
                         ended = true;
                     }
                 }
             }
-            if ended || !b.running() {
+            if ended || !alive {
                 self.backend = None;
                 changed = true;
             }
@@ -248,6 +327,21 @@ impl MonitorUi {
         }
     }
 
+    fn take_snapshot(
+        &mut self,
+        mut s: Box<Snapshot>,
+        now: f64,
+        samples: &mut Vec<(f64, Mac, f32)>,
+    ) {
+        self.clock_off = now - s.t;
+        samples.extend(
+            std::mem::take(&mut s.samples)
+                .into_iter()
+                .map(|(t, m, v)| (t + self.clock_off, m, v)),
+        );
+        self.snap = Some(s);
+    }
+
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -255,9 +349,12 @@ impl MonitorUi {
         ifaces: &[String],
         names: &HashMap<Mac, String>,
     ) {
-        if cfg!(target_arch = "wasm32") {
+        if cfg!(target_arch = "wasm32") && self.remote.is_none() {
             ui.add_space(8.0);
-            ui.weak("Der Monitormodus ist nur in der nativen Version (Linux) verfügbar.");
+            ui.weak(
+                "Der Monitormodus ist nur in der nativen Version (Linux) oder über den Server \
+                 (WLAN-Quelle „Server“) verfügbar.",
+            );
             return;
         }
         let running = self.running();
@@ -406,7 +503,11 @@ impl MonitorUi {
         let warn = Color32::from_rgb(224, 160, 64);
         if !self.running() {
             #[cfg(target_os = "linux")]
-            let helper = wd_wifi::monitor::helper_status().err();
+            let helper = if self.remote.is_some() {
+                None // Hilfsprogramm am Server; Fehler kommen von dort
+            } else {
+                wd_wifi::monitor::helper_status().err()
+            };
             #[cfg(not(target_os = "linux"))]
             let helper: Option<String> = None;
             let (t, c) = match (&self.error, helper) {

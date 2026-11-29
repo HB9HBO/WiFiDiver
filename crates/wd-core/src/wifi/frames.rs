@@ -57,6 +57,7 @@ fn bw_factor(bw: u32) -> f32 {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Phy {
     Dsss,
     #[default]
@@ -80,6 +81,7 @@ impl Phy {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Radiotap {
     /// Länge des Radiotap-Kopfs = Beginn des 802.11-Frames
     pub length: usize,

@@ -115,8 +115,17 @@ und Signalerkennung rechnet die Oberfläche. Quelle und ihre Einstellungen werde
 am Server geändert und dort gespeichert (`~/.local/share/wifidiver/server.json`). Auch die native
 Oberfläche kann sich verbinden: `wifidiver --source server --host RECHNER[:PORT]`.
 Optionen: `--listen [ADRESSE:]PORT`, `--web DIST-VERZEICHNIS`. Gemessen (E310, 2.4 GHz): Server
-0,2 % CPU ohne, 0,5 % mit einer Oberfläche. Noch offen: WLAN über den Server, Anmeldung (Token),
-systemd-Dienst – bis dahin nur in vertrauenswürdigen Netzen betreiben.
+0,2 % CPU ohne, 0,5 % mit einer Oberfläche.
+
+WLAN über den Server: WLAN-Quelle *Server (Netz)* (im vom Server geladenen Browser automatisch).
+Scan, Verbindung und Monitormodus laufen am Server; die Oberfläche bekommt Scan-Listen,
+Verbindungsdaten und Monitor-Schnappschüsse binär (postcard). Der Scan läuft nur, solange eine
+Oberfläche verbunden ist; ein gestarteter Monitormodus läuft weiter, bis ihn jemand stoppt (Ereignisse
+werden also auch ohne Zuschauer gesammelt), und füllt währenddessen die Netztabelle. Datenrate je
+Oberfläche: ~280 kbit/s, mit Monitormodus ~450 kbit/s (`WIFIDIVER_DEBUG=1` gibt sie alle 10 s aus).
+`wifidiver --wifi server --source server --host RECHNER` verbindet die native Oberfläche.
+Noch offen: Anmeldung (Token), systemd-Dienst – bis dahin nur in vertrauenswürdigen Netzen
+betreiben.
 
 ## Im Browser
 

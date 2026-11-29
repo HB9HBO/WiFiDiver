@@ -5,6 +5,7 @@ use crate::Band;
 
 /// MAC-Adresse
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Mac(pub [u8; 6]);
 
 impl Mac {
@@ -39,6 +40,7 @@ impl std::fmt::Display for Mac {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AccessPoint {
     pub bssid: Mac,
     pub ssid: String,

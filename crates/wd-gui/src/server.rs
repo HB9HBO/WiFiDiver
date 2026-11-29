@@ -18,7 +18,7 @@ use wd_core::hackrf::HackrfSettings;
 use wd_core::uhd::UhdSettings;
 use wd_core::{Band, Grid, Sweep};
 
-use crate::proto::{self, Status, ToClient, ToServer};
+use crate::proto::{self, RemoteIface, Status, ToClient, ToServer, WifiMsg};
 use crate::source::{SourceKind, Sources};
 
 pub struct ServerOptions {
@@ -48,6 +48,9 @@ struct Saved {
     hackrf: HackrfSettings,
     uhd: UhdSettings,
     demo_rate: f32,
+    wifi_iface: String,
+    wifi_interval_s: f32,
+    wifi_paused: bool,
 }
 
 impl Default for Saved {
@@ -60,6 +63,9 @@ impl Default for Saved {
             hackrf: Default::default(),
             uhd: Default::default(),
             demo_rate: 25.0,
+            wifi_iface: String::new(),
+            wifi_interval_s: 3.0,
+            wifi_paused: false,
         }
     }
 }
@@ -162,6 +168,49 @@ struct Core {
     next_status: f64,
     /// HackRF: Neustart nach geänderten Einstellungen (verzögert, wie in der Oberfläche)
     restart_at: Option<f64>,
+    wifi: WifiSide,
+    /// gesendete Bytes je Oberfläche seit `rate_since` (Ausgabe mit WIFIDIVER_DEBUG)
+    sent: u64,
+    rate_since: f64,
+}
+
+/// WLAN am Server: Scan (solange eine Oberfläche ihn will) und Monitormodus
+#[derive(Default)]
+struct WifiSide {
+    scanner: Option<wd_wifi::WifiScanner>,
+    /// letzte Scan-Liste und Verbindung (für neu verbundene Oberflächen)
+    last_aps: Option<Vec<u8>>,
+    last_link: Option<Vec<u8>>,
+    last_status: Option<Vec<u8>>,
+    #[cfg(target_os = "linux")]
+    monitor: Option<wd_wifi::monitor::Monitor>,
+    mon_error: String,
+    ifaces: Vec<RemoteIface>,
+    /// Scanner wegen des Monitormodus angehalten
+    held: bool,
+}
+
+impl WifiSide {
+    fn refresh_ifaces(&mut self) {
+        self.ifaces = wd_wifi::interfaces()
+            .into_iter()
+            .map(|i| RemoteIface {
+                #[cfg(target_os = "linux")]
+                freqs: wd_wifi::monitor::allowed_freqs(&i.name),
+                #[cfg(not(target_os = "linux"))]
+                freqs: Vec::new(),
+                name: i.name,
+                monitor: i.monitor,
+            })
+            .collect();
+    }
+
+    fn mon_running(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.monitor.as_ref().is_some_and(|m| m.running());
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
 }
 
 fn core(rx: Receiver<Cmd>) {
@@ -187,6 +236,9 @@ fn core(rx: Receiver<Cmd>) {
         next_row: 0.0,
         next_status: 0.0,
         restart_at: None,
+        wifi: WifiSide::default(),
+        sent: 0,
+        rate_since: 0.0,
     };
     if c.saved.running {
         let (lo, hi) = c.saved.range;
@@ -214,6 +266,7 @@ fn core(rx: Receiver<Cmd>) {
                 c.src.start(lo, hi, now);
             }
         }
+        dirty |= c.poll_wifi();
         c.src.poll(now, &mut sweeps);
         if !c.clients.is_empty() {
             c.accumulate(&sweeps);
@@ -231,6 +284,16 @@ fn core(rx: Receiver<Cmd>) {
             }
             c.tick_max.fill(f32::NAN);
             c.has_data = false;
+        }
+        if now - c.rate_since >= 10.0 {
+            if !c.clients.is_empty() {
+                log::debug(&format!(
+                    "Datenrate je Oberfläche: {:.0} kbit/s",
+                    c.sent as f64 * 8.0 / 1000.0 / (now - c.rate_since)
+                ));
+            }
+            c.sent = 0;
+            c.rate_since = now;
         }
         if dirty || now >= c.next_status {
             c.next_status = now + 0.5;
@@ -251,6 +314,17 @@ impl Core {
         let now = self.now();
         match m {
             Cmd::Join(id, tx) => {
+                // letzter Stand des WLANs, damit die Tabelle nicht bis zum nächsten Scan leer ist
+                let w = &self.wifi;
+                for b in [&w.last_status, &w.last_aps, &w.last_link]
+                    .into_iter()
+                    .flatten()
+                {
+                    let _ = tx.try_send(Out::Bin(b.clone()));
+                }
+                if self.clients.is_empty() || self.wifi.ifaces.is_empty() {
+                    self.wifi.refresh_ifaces();
+                }
                 self.clients.push((id, tx));
                 log::debug(&format!(
                     "Oberfläche {id} verbunden ({})",
@@ -259,6 +333,12 @@ impl Core {
             }
             Cmd::Leave(id) => {
                 self.clients.retain(|c| c.0 != id);
+                if self.clients.is_empty() && self.wifi.scanner.take().is_some() {
+                    // niemand schaut zu: Scan beenden (Monitormodus läuft weiter)
+                    self.wifi.last_aps = None;
+                    self.wifi.last_link = None;
+                    log::debug("WLAN-Scan beendet");
+                }
                 log::debug(&format!(
                     "Oberfläche {id} getrennt ({})",
                     self.clients.len()
@@ -267,9 +347,13 @@ impl Core {
             Cmd::Msg(msg) => {
                 match msg {
                     ToServer::Start { lo, hi } => {
-                        self.saved.range = (lo, hi);
-                        self.saved.running = true;
-                        self.src.start(lo, hi, now);
+                        // gleicher Bereich bei laufender Quelle (z.B. weitere Oberfläche
+                        // verbindet sich): nicht neu starten
+                        if !(self.src.running() && self.saved.range == (lo, hi)) {
+                            self.saved.range = (lo, hi);
+                            self.saved.running = true;
+                            self.src.start(lo, hi, now);
+                        }
                     }
                     ToServer::Stop => {
                         self.saved.running = false;
@@ -297,6 +381,32 @@ impl Core {
                     }
                     ToServer::Uhd { s } => self.src.uhd.apply(s),
                     ToServer::DemoRate { rate } => self.src.demo_rate = rate.clamp(1.0, 100.0),
+                    ToServer::Wifi {
+                        on,
+                        iface,
+                        interval_s,
+                        paused,
+                    } => self.wifi_cmd(on, iface, interval_s, paused),
+                    ToServer::MonStart {
+                        iface,
+                        freqs,
+                        dwell_ms,
+                    } => self.mon_start(&iface, &freqs, dwell_ms),
+                    ToServer::MonHop { freqs, dwell_ms } => {
+                        #[cfg(target_os = "linux")]
+                        if let Some(m) = &self.wifi.monitor {
+                            m.set_hop(&freqs, dwell_ms);
+                        }
+                        let _ = (freqs, dwell_ms);
+                    }
+                    ToServer::MonStop =>
+                    {
+                        #[cfg(target_os = "linux")]
+                        if self.wifi.monitor.take().is_some() {
+                            self.wifi.mon_error = "gestoppt".into();
+                            eprintln!("Monitormodus gestoppt");
+                        }
+                    }
                 }
                 self.saved.e310 = self.src.e310.settings.clone();
                 self.saved.hackrf = self.src.hackrf.settings.clone();
@@ -305,6 +415,117 @@ impl Core {
                 store_saved(&self.saved);
             }
         }
+    }
+
+    fn wifi_cmd(&mut self, on: bool, iface: String, interval_s: f32, paused: bool) {
+        let w = &mut self.wifi;
+        let iface_changed = iface != self.saved.wifi_iface;
+        self.saved.wifi_iface = iface;
+        self.saved.wifi_interval_s = interval_s.clamp(1.0, 60.0);
+        self.saved.wifi_paused = paused;
+        if !on {
+            w.scanner = None;
+            return;
+        }
+        let pause = paused || w.held;
+        match &w.scanner {
+            None => {
+                w.refresh_ifaces();
+                w.scanner = Some(wd_wifi::WifiScanner::start(
+                    &self.saved.wifi_iface,
+                    self.saved.wifi_interval_s,
+                    pause,
+                ));
+                log::debug("WLAN-Scan gestartet");
+            }
+            Some(sc) => {
+                sc.set_interval(self.saved.wifi_interval_s);
+                sc.set_paused(pause);
+                if iface_changed {
+                    w.last_aps = None;
+                    sc.set_iface(&self.saved.wifi_iface);
+                }
+            }
+        }
+    }
+
+    fn mon_start(&mut self, iface: &str, freqs: &[u32], dwell_ms: u32) {
+        #[cfg(target_os = "linux")]
+        {
+            let w = &mut self.wifi;
+            w.monitor = None;
+            match wd_wifi::monitor::Monitor::start(iface, freqs, dwell_ms) {
+                Ok(m) => {
+                    w.monitor = Some(m);
+                    w.mon_error.clear();
+                    eprintln!("Monitormodus auf {iface} ({} Kanäle)", freqs.len());
+                }
+                Err(e) => {
+                    eprintln!("Monitormodus: {e}");
+                    w.mon_error = e;
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (iface, freqs, dwell_ms);
+            self.wifi.mon_error = "Monitormodus gibt es nur unter Linux".into();
+        }
+    }
+
+    /// Ereignisse von Scan und Monitormodus verteilen; `true` = Zustand geändert
+    fn poll_wifi(&mut self) -> bool {
+        let mut msgs = Vec::new();
+        let mut dirty = false;
+        if let Some(sc) = &self.wifi.scanner {
+            use wd_wifi::WifiEvent;
+            for e in sc.poll() {
+                msgs.push(match e {
+                    WifiEvent::Aps { iface, aps } => WifiMsg::Aps { iface, aps },
+                    WifiEvent::Status(s) => WifiMsg::Status(s),
+                    WifiEvent::Link(l) => WifiMsg::Link(l),
+                    WifiEvent::Error(e) => WifiMsg::Error(e),
+                });
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(m) = &self.wifi.monitor {
+            use wd_wifi::monitor::MonitorEvent;
+            for e in m.poll() {
+                match e {
+                    MonitorEvent::Snapshot(s) => msgs.push(WifiMsg::Snapshot(s)),
+                    MonitorEvent::End(r) => {
+                        eprintln!("Monitormodus beendet: {r}");
+                        self.wifi.mon_error = r.clone();
+                        msgs.push(WifiMsg::MonEnd(r));
+                    }
+                }
+            }
+            if !m.running() {
+                self.wifi.monitor = None;
+                dirty = true;
+            }
+        }
+        // Scan anhalten, solange der Monitormodus den Adapter belegt
+        let held = self.wifi.mon_running();
+        if held != self.wifi.held {
+            self.wifi.held = held;
+            dirty = true;
+            if let Some(sc) = &self.wifi.scanner {
+                sc.set_paused(self.saved.wifi_paused || held);
+            }
+        }
+        for m in msgs {
+            let b = proto::encode_wifi(&m);
+            match m {
+                WifiMsg::Aps { .. } | WifiMsg::Error(_) => self.wifi.last_aps = Some(b.clone()),
+                WifiMsg::Link(_) => self.wifi.last_link = Some(b.clone()),
+                WifiMsg::Status(_) => self.wifi.last_status = Some(b.clone()),
+                _ => {}
+            }
+            self.broadcast(|| Out::Bin(b.clone()), true);
+        }
+        dirty
     }
 
     /// Sweeps auf das Raster des aktuellen Bereichs bringen, Maximum je Zeile
@@ -329,6 +550,12 @@ impl Core {
 
     /// An alle Oberflächen senden; volle Warteschlangen verlieren Zeilen, Zustand wird versucht
     fn broadcast(&mut self, msg: impl Fn() -> Out, important: bool) {
+        if !self.clients.is_empty() {
+            self.sent += match msg() {
+                Out::Text(t) => t.len(),
+                Out::Bin(b) => b.len(),
+            } as u64;
+        }
         self.clients.retain(|(_, tx)| match tx.try_send(msg()) {
             Ok(()) => true,
             Err(TrySendError::Full(_)) => {
@@ -365,6 +592,9 @@ impl Core {
             uhd: s.uhd.settings.clone(),
             demo_rate: s.demo_rate,
             clients: self.clients.len(),
+            wifi_ifaces: self.wifi.ifaces.clone(),
+            mon_running: self.wifi.mon_running(),
+            mon_error: self.wifi.mon_error.clone(),
         }
     }
 }
