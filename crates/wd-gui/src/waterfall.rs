@@ -68,6 +68,26 @@ impl Waterfall {
         (!t.is_nan()).then_some(t)
     }
 
+    /// Relative Höhe (0 = oben = neueste) der Zeile mit dem Zeitpunkt `t`; `None`, wenn sie nicht
+    /// (mehr) angezeigt wird. Die Zeiten fallen von oben nach unten, daher binäre Suche.
+    pub fn frac_of_time(&self, t: f64) -> Option<f32> {
+        let time = |k: usize| self.times[(self.head + 1 + k) % self.rows];
+        let (mut lo, mut hi) = (0usize, self.rows);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let tm = time(mid);
+            if tm.is_nan() || tm <= t {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        if lo >= self.rows || time(lo).is_nan() || t - time(lo) > 0.2 {
+            return None;
+        }
+        Some((lo as f32 + 0.5) / self.rows as f32)
+    }
+
     /// Neues Raster (anderes Band oder anderer Sweep-Bereich): Inhalt verwerfen.
     /// Farbskala wechseln (Schlüssel aus [`COLORMAPS`])
     pub fn set_colormap(&mut self, key: &str) {

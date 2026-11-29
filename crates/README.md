@@ -77,6 +77,14 @@ eine Zeile fügt die SSID hinzu oder entfernt sie. Reiter *Verbindung*: aktuelle
 besondere Rechte): Signal je Antenne, Rauschboden, SNR, Kanalbelegung, RX/TX-Rate mit MCS/Strömen/Breite,
 aktueller Verkehr, Wiederholungen, Roaming-Kandidaten mit gleicher SSID. In der Demo eine simulierte
 Verbindung. `cargo run --release -p wd-wifi --example scan` zeigt sie auch auf der Kommandozeile.
+Signalerkennung (Seitenleiste, Port von `wifidiver/sdr/classify.py` nach `wd-core::classify`): jede
+Wasserfallzeile gegen einen gleitenden Rauschboden, Bursts über mehrere Zeilen verfolgt und nach
+Frequenzraster, Breite, Dauer und Wiederholung eingeordnet (WLAN mit SSID, BLE-Advertising,
+Zigbee/Thread, Bluetooth-Sprünge, Mikrowelle, FPV, ITS-G5, Radar, Dauerträger). Ergebnisliste in der
+Seitenleiste, Markierungen im Wasserfall (Punkt = schmal, Quadrat = breit; Mauszeiger zeigt Details).
+Abweichung: schmale Stücke am Rand des Sweep-Bereichs werden verworfen (abgeschnittene Flanken).
+Kosten: ~0,1 ms pro Wasserfallzeile.
+
 Reiter *Monitor* (Linux): Monitormodus über das Hilfsprogramm `helper/wifidiver-monitor` (dasselbe wie
 in der Python-Version; einmalig `cd helper && make && sudo make install`). Kanäle reihum oder fest,
 Kanalauslastung, Clients (mit gesuchten Netzen), Netze (Beacons, PMF, Deauth-Zähler) und Ereignisse der

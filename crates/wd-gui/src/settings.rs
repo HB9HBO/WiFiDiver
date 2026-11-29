@@ -72,6 +72,14 @@ pub struct Settings {
     pub ui_scale: f32,
     /// Höhe der AP-Tabelle (Pixel)
     pub table_height: f32,
+    /// automatische Signalerkennung
+    pub detect: bool,
+    /// Schwelle über dem Rauschboden (dB)
+    pub detect_thr: f32,
+    /// erkannte Bursts im Wasserfall markieren
+    pub detect_marks: bool,
+    /// auch WLAN markieren
+    pub detect_marks_wlan: bool,
 }
 
 impl Default for Settings {
@@ -106,6 +114,10 @@ impl Default for Settings {
             wifi: WifiSettings::default(),
             table_height: 230.0,
             ui_scale: 1.0,
+            detect: true,
+            detect_thr: 10.0,
+            detect_marks: true,
+            detect_marks_wlan: false,
         }
     }
 }

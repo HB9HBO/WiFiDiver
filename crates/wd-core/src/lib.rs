@@ -3,6 +3,7 @@
 //! Läuft nativ und als WebAssembly (keine Threads, keine Systemaufrufe in diesem Teil).
 
 pub mod band;
+pub mod classify;
 pub mod demo;
 pub mod e310;
 pub mod grid;

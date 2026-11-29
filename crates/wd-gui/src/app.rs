@@ -2,6 +2,7 @@
 //! Einstellungen in einer Seitenleiste, gespeichert beim Beenden.
 
 use eframe::egui::{self, Align2, Color32, FontId, RichText, Sense, vec2};
+use wd_core::classify::{self, Burst, Class, Classifier, Finding};
 use wd_core::{Band, Grid, Sweep, band::MIN_SPAN_MHZ, grid::nan_max};
 use web_time::Instant;
 
@@ -97,6 +98,12 @@ pub struct WdApp {
     /// bei jedem Schritt neu starten)
     restart_at: Option<f64>,
     stats: Stats,
+    /// Signalerkennung
+    clf: Classifier,
+    findings: Vec<Finding>,
+    next_findings: f64,
+    /// Wasserfallzeile ohne Offset (Eingang der Erkennung)
+    raw_row: Vec<f32>,
 }
 
 impl WdApp {
@@ -173,6 +180,10 @@ impl WdApp {
             next_row: 0.0,
             restart_at: None,
             stats: Stats::default(),
+            clf: Classifier::new(band, cfg.detect_thr),
+            findings: Vec::new(),
+            next_findings: 0.0,
+            raw_row: Vec::new(),
             cfg,
             opts,
         };
@@ -346,6 +357,13 @@ impl WdApp {
             if self.tick_has_data && self.cfg.show_waterfall {
                 self.waterfall.push(ctx, &self.tick_max, self.next_row);
             }
+            if self.tick_has_data && self.cfg.detect {
+                // Erkennung auf Rohwerten (ohne Offset), Zeit wie die Wasserfallzeile
+                self.raw_row.clear();
+                self.raw_row.extend(self.tick_max.iter().map(|v| v - off));
+                self.clf
+                    .feed(self.band, self.grid, &self.raw_row, self.next_row);
+            }
             self.tick_max.fill(f32::NAN);
             self.tick_has_data = false;
             self.next_row += ROW_INTERVAL;
@@ -423,10 +441,169 @@ impl WdApp {
             egui::CollapsingHeader::new("WLAN")
                 .default_open(true)
                 .show(ui, |ui| self.wifi_section(ui));
+            egui::CollapsingHeader::new("Signalerkennung")
+                .default_open(true)
+                .show(ui, |ui| self.detect_section(ui));
             egui::CollapsingHeader::new("Darstellung")
                 .default_open(true)
                 .show(ui, |ui| self.display_section(ui));
         });
+    }
+
+    fn detect_section(&mut self, ui: &mut egui::Ui) {
+        let before = (self.cfg.detect, self.cfg.detect_thr);
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.cfg.detect, "automatisch erkennen");
+            if ui
+                .button("Leeren")
+                .on_hover_text("Erkannte Signale und Markierungen verwerfen")
+                .clicked()
+            {
+                self.clf.reset();
+                self.findings.clear();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Schwelle über Rauschen");
+            ui.add(
+                egui::DragValue::new(&mut self.cfg.detect_thr)
+                    .range(4.0..=30.0)
+                    .speed(0.2)
+                    .fixed_decimals(0)
+                    .suffix(" dB"),
+            )
+            .on_hover_text("Ein Burst muss so weit über dem gleitenden Rauschboden liegen");
+        });
+        if (self.cfg.detect, self.cfg.detect_thr) != before {
+            self.clf.threshold = self.cfg.detect_thr;
+            self.clf.reset();
+            self.findings.clear();
+        }
+        ui.checkbox(&mut self.cfg.detect_marks, "im Wasserfall markieren")
+            .on_hover_text(
+                "Punkt = schmaler Burst, Quadrat = breiter Burst; Mauszeiger darauf zeigt Details",
+            );
+        ui.checkbox(&mut self.cfg.detect_marks_wlan, "auch WLAN markieren");
+        ui.add_space(4.0);
+        let now = self.now();
+        if self.findings.is_empty() {
+            ui.weak(if self.cfg.detect {
+                "(nichts erkannt)"
+            } else {
+                "(aus)"
+            });
+        }
+        for f in &self.findings {
+            let [r, g, b] = f.cls.color();
+            let mut col = Color32::from_rgb(r, g, b);
+            if now - f.last_seen > 2.5 && !f.active {
+                col = col.gamma_multiply(0.6); // zuletzt vor einer Weile gesehen
+            }
+            let rate = if f.active && f.count <= 2 {
+                "läuft".to_string()
+            } else if f.rate < 10.0 {
+                format!("{:.1}/s", f.rate)
+            } else {
+                format!("{:.0}/s", f.rate)
+            };
+            let tip = format!(
+                "{}\n\n{}\n{} Bursts in den letzten 5 s, zuletzt vor {:.1} s, Spitzenpegel \
+                 {:.0} dB",
+                f.cls.hint(),
+                f.place,
+                f.count,
+                (now - f.last_seen).max(0.0),
+                f.level + self.offset
+            );
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(f.cls.name()).strong().color(col))
+                    .on_hover_text(&tip);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_sized(
+                        vec2(52.0, 14.0),
+                        egui::Label::new(format!("{:.0} dB", f.level + self.offset)),
+                    );
+                    ui.label(rate);
+                });
+            });
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&f.place)
+                        .small()
+                        .color(Color32::from_gray(140)),
+                )
+                .wrap(),
+            )
+            .on_hover_text(&tip);
+            ui.add_space(2.0);
+        }
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "Einordnung über Frequenzraster, Breite, Dauer und Wiederholung der letzten \
+                     5 s – keine Dekodierung. Kurze Bursts werden nur erfasst, wenn der Sweep \
+                     gerade auf ihrer Frequenz steht.",
+                )
+                .small()
+                .color(Color32::from_gray(140)),
+            )
+            .wrap(),
+        );
+    }
+
+    /// Markierungen der Erkennung im Wasserfall; gibt den Burst unter dem Mauszeiger zurück
+    fn paint_marks(
+        &self,
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        hover: Option<egui::Pos2>,
+    ) -> Option<&Burst> {
+        if !(self.cfg.detect && self.cfg.detect_marks) {
+            return None;
+        }
+        let row_h = (rect.height() / self.waterfall.rows() as f32).max(1.0);
+        let tol_f = (0.006 * (self.view.hi - self.view.lo)).max(0.5);
+        let mut best: Option<(f32, &Burst)> = None;
+        for b in &self.clf.marks {
+            if b.cls == Class::Wlan && !self.cfg.detect_marks_wlan {
+                continue;
+            }
+            if b.center < self.view.lo || b.center > self.view.hi {
+                continue;
+            }
+            let Some(fr) = self.waterfall.frac_of_time(b.t1) else {
+                continue;
+            };
+            let p = egui::pos2(
+                self.view.x_of(b.center, rect),
+                rect.top() + fr * rect.height(),
+            );
+            let [r, g, bl] = b.cls.color();
+            let fill = Color32::from_rgba_unmultiplied(r, g, bl, 210);
+            let stroke = egui::Stroke::new(1.0, Color32::from_black_alpha(160));
+            if b.width <= 4.5 {
+                painter.circle(p, 3.5, fill, stroke);
+            } else {
+                painter.rect(
+                    egui::Rect::from_center_size(p, vec2(7.0, 7.0)),
+                    0.0,
+                    fill,
+                    stroke,
+                    egui::StrokeKind::Middle,
+                );
+            }
+            if let Some(h) = hover {
+                let f = self.view.f_of(h.x, rect);
+                let dy = (h.y - p.y).abs();
+                if dy <= (2.0 * row_h).max(4.0) && b.lo - tol_f <= f && f <= b.hi + tol_f {
+                    let d = (f - b.center).abs() as f32 + dy / row_h;
+                    if best.is_none_or(|x| d < x.0) {
+                        best = Some((d, b));
+                    }
+                }
+            }
+        }
+        best.map(|x| x.1)
     }
 
     fn source_section(&mut self, ui: &mut egui::Ui) {
@@ -1242,6 +1419,7 @@ impl WdApp {
             self.wifi
                 .paint_selection(&painter_w, rect, &self.view, self.band);
             self.view.paint_drag(&painter_w, rect);
+            let mark = self.paint_marks(&painter_w, rect, resp_w.hover_pos());
             if let Some(pos) = resp_w.hover_pos() {
                 let f = self.view.f_of(pos.x, rect);
                 let mut txt = spectrum::hover_text(self.band, f, None);
@@ -1250,6 +1428,16 @@ impl WdApp {
                     .row_time((pos.y - rect.top()) / rect.height())
                 {
                     txt += &format!("  vor {:.1} s", self.now() - t);
+                }
+                if let Some(b) = mark {
+                    txt += &format!(
+                        "\nerkannt: {} – {:.1} MHz, {:.1} MHz breit, {}, {:.0} dB",
+                        b.label(),
+                        b.center,
+                        b.width,
+                        classify::format_duration(b.duration),
+                        b.peak + self.offset
+                    );
                 }
                 painter_w.text(
                     rect.right_top() + vec2(-6.0, 4.0),
@@ -1378,7 +1566,15 @@ impl eframe::App for WdApp {
                 .size_range(240.0..=520.0)
                 .show(ui, |ui| self.side_panel(ui));
         }
-        self.wifi.poll(now);
+        if self.wifi.poll(now) {
+            self.clf.set_aps(&self.wifi.aps);
+        }
+        if self.cfg.detect && now >= self.next_findings {
+            self.next_findings = now + 0.5;
+            self.findings = self.clf.findings(now);
+        } else if !self.cfg.detect {
+            self.findings.clear();
+        }
         egui::Panel::bottom("status").show(ui, |ui| self.status(ui));
 
         // Tabelle innerhalb des mittleren Bereichs: ihre Trennlinie reicht so nie in die
