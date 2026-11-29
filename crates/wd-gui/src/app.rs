@@ -1,10 +1,12 @@
-//! M1: Spektrum und Wasserfall mit Demo-Daten oder dem E310 über das Netz.
+//! M1: Spektrum und Wasserfall mit Demo-Daten oder dem E310 über das Netz,
+//! Einstellungen in einer Seitenleiste, gespeichert beim Beenden.
 
 use eframe::egui::{self, Align2, Color32, FontId, RichText, Sense, vec2};
 use wd_core::{Band, Grid, Sweep, grid::nan_max};
 use web_time::Instant;
 
 use crate::{
+    settings::{Levels, Settings},
     source::{SourceKind, Sources},
     spectrum::{self, Spectrum, Traces},
     view::FreqView,
@@ -17,34 +19,23 @@ const WATERFALL_ROWS: usize = 512;
 /// Auto-Pegel nach so vielen Sweeps nach dem Start
 const AUTO_LEVEL_SWEEPS: usize = 40;
 
-#[derive(Clone, Debug)]
+/// Startoptionen (Kommandozeile); gesetzte Werte haben Vorrang vor den gespeicherten.
+#[derive(Clone, Debug, Default)]
 pub struct AppOptions {
-    pub fps: u32,
-    pub band: Band,
-    pub sweep_rate: f32,
-    pub source: SourceKind,
-    /// Adresse des E310 (leer = Standard)
-    pub host: String,
+    pub fps: Option<u32>,
+    pub band: Option<Band>,
+    pub sweep_rate: Option<f32>,
+    pub source: Option<SourceKind>,
+    pub host: Option<String>,
+    /// gespeicherte Einstellungen ignorieren
+    pub reset: bool,
+    /// beim Beenden nicht speichern (Messläufe, --reset)
+    pub no_save: bool,
     /// Messlauf: nach so vielen Sekunden Statistik ausgeben und beenden (nur nativ)
     pub bench_seconds: Option<f64>,
     /// Beim Ende des Messlaufs ein Bildschirmfoto als PPM speichern (nur nativ)
     pub screenshot: Option<String>,
     pub renderer: String,
-}
-
-impl Default for AppOptions {
-    fn default() -> Self {
-        Self {
-            fps: 25,
-            band: Band::B2g4,
-            sweep_rate: 25.0,
-            source: SourceKind::Demo,
-            host: String::new(),
-            bench_seconds: None,
-            screenshot: None,
-            renderer: String::new(),
-        }
-    }
 }
 
 #[derive(Default)]
@@ -64,6 +55,7 @@ struct Stats {
 
 pub struct WdApp {
     opts: AppOptions,
+    cfg: Settings,
     band: Band,
     view: FreqView,
     grid: Grid,
@@ -77,9 +69,6 @@ pub struct WdApp {
     tmp: Vec<f32>,
     spectrum: Spectrum,
     waterfall: Waterfall,
-    show_waterfall: bool,
-    show_avg: bool,
-    show_peak: bool,
     /// Sweeps bis zum automatischen Pegel (None = erledigt)
     auto_level_in: Option<usize>,
     t0: Instant,
@@ -90,14 +79,43 @@ pub struct WdApp {
 impl WdApp {
     pub fn new(cc: &eframe::CreationContext<'_>, opts: AppOptions) -> Self {
         cc.egui_ctx.set_theme(egui::Theme::Dark);
-        let band = opts.band;
-        let grid = grid_for(band);
-        let mut src = Sources::new(opts.source);
-        src.demo_rate = opts.sweep_rate;
-        #[cfg(not(target_arch = "wasm32"))]
-        if !opts.host.trim().is_empty() {
-            src.e310.settings.host = opts.host.trim().to_string();
+        let mut cfg: Settings = if opts.reset {
+            Settings::default()
+        } else {
+            cc.storage
+                .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
+                .unwrap_or_default()
+        };
+        // Kommandozeile hat Vorrang
+        if let Some(b) = opts.band {
+            cfg.band = b;
         }
+        if let Some(f) = opts.fps {
+            cfg.fps = f;
+        }
+        if let Some(r) = opts.sweep_rate {
+            cfg.demo_rate = r;
+        }
+        if let Some(h) = opts.host.as_ref().filter(|h| !h.trim().is_empty()) {
+            cfg.e310.host = h.trim().to_string();
+        }
+        if let Some(k) = opts.source {
+            cfg.source = k.key().into();
+            cfg.running = true;
+        }
+
+        let band = cfg.band;
+        let grid = grid_for(band);
+        let mut src = Sources::new(SourceKind::from_key(&cfg.source));
+        src.demo_rate = cfg.demo_rate;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            src.e310.settings = cfg.e310.clone();
+        }
+        let mut spectrum = Spectrum::default();
+        spectrum.fill = cfg.fill;
+        spectrum.fill_alpha = cfg.fill_alpha;
+        let running = cfg.running;
         let mut app = Self {
             band,
             view: FreqView::for_band(band),
@@ -110,19 +128,20 @@ impl WdApp {
             tick_max: Vec::new(),
             tick_has_data: false,
             tmp: Vec::new(),
-            spectrum: Spectrum::default(),
+            spectrum,
             waterfall: Waterfall::new(grid, WATERFALL_ROWS),
-            show_waterfall: true,
-            show_avg: true,
-            show_peak: true,
             auto_level_in: None,
             t0: Instant::now(),
             next_row: 0.0,
             stats: Stats::default(),
+            cfg,
             opts,
         };
+        app.apply_levels(app.cfg.levels_for(band));
         app.set_band(band);
-        app.start_source();
+        if running {
+            app.start_source();
+        }
         app
     }
 
@@ -145,8 +164,29 @@ impl WdApp {
         self.tick_has_data = false;
     }
 
+    fn levels(&self) -> Levels {
+        Levels {
+            wf_lo: self.waterfall.lo_db,
+            wf_hi: self.waterfall.hi_db,
+            sp_lo: self.spectrum.lo_db,
+            sp_hi: self.spectrum.hi_db,
+        }
+    }
+
+    fn apply_levels(&mut self, l: Levels) {
+        self.waterfall.lo_db = l.wf_lo;
+        self.waterfall.hi_db = l.wf_hi;
+        self.spectrum.lo_db = l.sp_lo;
+        self.spectrum.hi_db = l.sp_hi;
+    }
+
     fn set_band(&mut self, band: Band) {
+        // Pegel je Band merken
+        let current = self.levels();
+        self.cfg.set_levels(self.band, current);
         self.band = band;
+        self.cfg.band = band;
+        self.apply_levels(self.cfg.levels_for(band));
         self.view = FreqView::for_band(band);
         self.grid = grid_for(band);
         self.clear_traces();
@@ -161,7 +201,7 @@ impl WdApp {
         let now = self.now();
         self.src.start(lo, hi, now);
         self.clear_traces();
-        self.auto_level_in = Some(AUTO_LEVEL_SWEEPS);
+        self.auto_level_in = self.cfg.auto_levels.then_some(AUTO_LEVEL_SWEEPS);
     }
 
     /// Neue Sweeps übernehmen und fällige Wasserfallzeilen schreiben.
@@ -197,7 +237,7 @@ impl WdApp {
         }
         while self.next_row <= now {
             // nur Takte mit Daten ergeben eine Zeile (langsame Sweeps: keine leeren Zeilen)
-            if self.tick_has_data && self.show_waterfall {
+            if self.tick_has_data && self.cfg.show_waterfall {
                 self.waterfall.push(ctx, &self.tick_max, self.next_row);
             }
             self.tick_max.fill(f32::NAN);
@@ -228,8 +268,10 @@ impl WdApp {
         self.spectrum.hi_db = ((top + 10.0) / 10.0).ceil() * 10.0;
     }
 
+    // ------------------------------------------------------------------ Oberfläche
+
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             ui.strong("WifiDiver");
             ui.separator();
             let mut band = self.band;
@@ -240,43 +282,42 @@ impl WdApp {
                 self.set_band(band);
             }
             ui.separator();
-            self.source_controls(ui);
-            ui.separator();
-            ui.checkbox(&mut self.show_waterfall, "Wasserfall");
-            ui.checkbox(&mut self.show_avg, "Mittelwert");
-            ui.checkbox(&mut self.show_peak, "Peak-Hold");
+            let label = if self.src.running() { "Stopp" } else { "Start" };
+            if ui
+                .button(label)
+                .on_hover_text(self.src.kind.label())
+                .clicked()
+            {
+                if self.src.running() {
+                    self.src.stop();
+                } else {
+                    self.start_source();
+                }
+            }
             if ui.button("Peak löschen").clicked() {
                 self.peak.fill(f32::NAN);
             }
             if ui.button("Auto-Pegel").clicked() {
                 self.auto_levels();
             }
-            ui.label("Wasserfall");
-            ui.add(
-                egui::DragValue::new(&mut self.waterfall.lo_db)
-                    .range(-160.0..=0.0)
-                    .suffix(" dB"),
-            );
-            ui.label("…");
-            ui.add(
-                egui::DragValue::new(&mut self.waterfall.hi_db)
-                    .range(-150.0..=20.0)
-                    .suffix(" dB"),
-            );
-            ui.separator();
-            ui.label("Bilder/s");
-            egui::ComboBox::from_id_salt("fps")
-                .selected_text(self.opts.fps.to_string())
-                .width(50.0)
-                .show_ui(ui, |ui| {
-                    for f in [25, 15, 10, 5] {
-                        ui.selectable_value(&mut self.opts.fps, f, f.to_string());
-                    }
-                });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.toggle_value(&mut self.cfg.side_panel, "Einstellungen");
+            });
         });
     }
 
-    fn source_controls(&mut self, ui: &mut egui::Ui) {
+    fn side_panel(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::CollapsingHeader::new("Quelle")
+                .default_open(true)
+                .show(ui, |ui| self.source_section(ui));
+            egui::CollapsingHeader::new("Darstellung")
+                .default_open(true)
+                .show(ui, |ui| self.display_section(ui));
+        });
+    }
+
+    fn source_section(&mut self, ui: &mut egui::Ui) {
         let mut kind = self.src.kind;
         egui::ComboBox::from_id_salt("quelle")
             .selected_text(kind.label())
@@ -286,39 +327,195 @@ impl WdApp {
                 }
             });
         if kind != self.src.kind {
+            let was_running = self.src.running();
             self.src.set_kind(kind);
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.src.kind == SourceKind::E310 {
-            let running = self.src.running();
-            let s = &mut self.src.e310.settings;
-            ui.add_enabled(
-                !running,
-                egui::TextEdit::singleline(&mut s.host)
-                    .desired_width(110.0)
-                    .hint_text("Adresse"),
-            );
-            ui.label("Gain");
-            let mut gain = s.gain_db;
-            if ui
-                .add(
-                    egui::DragValue::new(&mut gain)
-                        .range(-3.0..=71.0)
-                        .speed(0.5)
-                        .suffix(" dB"),
-                )
-                .changed()
-            {
-                self.src.e310.set_gain(gain.round());
-            }
-        }
-        let label = if self.src.running() { "Stopp" } else { "Start" };
-        if ui.button(label).clicked() {
-            if self.src.running() {
-                self.src.stop();
-            } else {
+            self.cfg.source = kind.key().into();
+            if was_running {
                 self.start_source();
             }
+        }
+        ui.add_space(4.0);
+        match self.src.kind {
+            SourceKind::Demo => {
+                grid(ui, "demo", |ui| {
+                    ui.label("Sweeps/s");
+                    ui.add(egui::Slider::new(&mut self.src.demo_rate, 1.0..=100.0).integer());
+                    ui.end_row();
+                });
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            SourceKind::E310 => self.e310_section(ui),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn e310_section(&mut self, ui: &mut egui::Ui) {
+        use wd_core::e310::{E310Settings, GainMode};
+
+        let running = self.src.running();
+        let mut s = self.src.e310.settings.clone();
+        grid(ui, "e310", |ui| {
+            ui.label("Adresse");
+            ui.add_enabled(
+                !running,
+                egui::TextEdit::singleline(&mut s.host).desired_width(140.0),
+            )
+            .on_disabled_hover_text("Zum Ändern stoppen");
+            ui.end_row();
+            ui.label("Port");
+            ui.add_enabled(!running, egui::DragValue::new(&mut s.port).range(1..=65535));
+            ui.end_row();
+
+            ui.label("Abtastrate");
+            ui.add(
+                egui::Slider::new(&mut s.rate_msps, 2.1..=30.72)
+                    .suffix(" MS/s")
+                    .step_by(0.01),
+            );
+            ui.end_row();
+            ui.label("Verstärkung");
+            egui::ComboBox::from_id_salt("gain_mode")
+                .selected_text(gain_mode_label(s.gain_mode))
+                .show_ui(ui, |ui| {
+                    for m in GainMode::ALL {
+                        ui.selectable_value(&mut s.gain_mode, m, gain_mode_label(m));
+                    }
+                });
+            ui.end_row();
+            ui.label("RX-Gain");
+            ui.add(
+                egui::Slider::new(&mut s.gain_db, -3.0..=71.0)
+                    .suffix(" dB")
+                    .step_by(1.0),
+            );
+            ui.end_row();
+            ui.label("FFT-Größe");
+            egui::ComboBox::from_id_salt("fft")
+                .selected_text(s.fft_size.to_string())
+                .show_ui(ui, |ui| {
+                    for n in [256, 512, 1024, 2048, 4096] {
+                        ui.selectable_value(&mut s.fft_size, n, n.to_string());
+                    }
+                });
+            ui.end_row();
+            ui.label("Mittelungen");
+            ui.add(egui::Slider::new(&mut s.averages, 1..=512).logarithmic(true));
+            ui.end_row();
+            ui.label("Genutzte Bandbreite").on_hover_text(
+                "Anteil der Abtastrate pro Schritt; der Rest (Filterflanken) wird verworfen",
+            );
+            ui.add(
+                egui::Slider::new(&mut s.usable, 0.3..=0.95)
+                    .step_by(0.05)
+                    .suffix(" × Rate"),
+            );
+            ui.end_row();
+            ui.label("Einschwingzeit");
+            ui.add(
+                egui::Slider::new(&mut s.settle_ms, 0.0..=20.0)
+                    .step_by(0.1)
+                    .suffix(" ms"),
+            );
+            ui.end_row();
+            ui.label("Max. Sweeps/s")
+                .on_hover_text("0 = so schnell wie möglich");
+            ui.add(egui::Slider::new(&mut s.max_rate, 0..=200));
+            ui.end_row();
+            ui.label("Max. Werte/Sweep").on_hover_text(
+                "Das Gerät fasst benachbarte Werte per Maximum zusammen; die Anzeige rastert auf 1500 Punkte",
+            );
+            ui.add(egui::Slider::new(&mut s.max_bins, 500..=16384).logarithmic(true));
+            ui.end_row();
+            ui.label("RF-Port")
+                .on_hover_text("leer = unverändert, z.B. A_BALANCED");
+            ui.add_enabled(
+                !running,
+                egui::TextEdit::singleline(&mut s.rf_port).desired_width(140.0),
+            );
+            ui.end_row();
+        });
+        if ui.small_button("Standardwerte").clicked() {
+            s = E310Settings {
+                host: s.host.clone(),
+                port: s.port,
+                ..Default::default()
+            };
+        }
+        if s != self.src.e310.settings {
+            self.src.e310.apply(s); // geänderte Werte gehen sofort an das Gerät
+        }
+    }
+
+    fn display_section(&mut self, ui: &mut egui::Ui) {
+        let c = &mut self.cfg;
+        grid(ui, "anzeige", |ui| {
+            ui.label("Bilder/s")
+                .on_hover_text("Weniger Bilder/s senken die CPU-Last fast linear");
+            ui.horizontal(|ui| {
+                for f in [25, 15, 10, 5] {
+                    ui.selectable_value(&mut c.fps, f, f.to_string());
+                }
+            });
+            ui.end_row();
+            ui.label("Kurven");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut c.show_avg, "Mittelwert");
+                ui.checkbox(&mut c.show_peak, "Peak");
+            });
+            ui.end_row();
+            ui.label("Füllung");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut c.fill, "");
+                ui.add_enabled(
+                    c.fill,
+                    egui::Slider::new(&mut c.fill_alpha, 0.05..=0.8).show_value(false),
+                );
+            });
+            ui.end_row();
+            ui.label("Spektrum");
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::DragValue::new(&mut self.spectrum.lo_db)
+                        .range(-160.0..=0.0)
+                        .suffix(" dB"),
+                );
+                ui.label("…");
+                ui.add(
+                    egui::DragValue::new(&mut self.spectrum.hi_db)
+                        .range(-150.0..=30.0)
+                        .suffix(" dB"),
+                );
+            });
+            ui.end_row();
+            ui.label("Wasserfall");
+            ui.checkbox(&mut c.show_waterfall, "anzeigen");
+            ui.end_row();
+            ui.label("Farben");
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::DragValue::new(&mut self.waterfall.lo_db)
+                        .range(-160.0..=0.0)
+                        .suffix(" dB"),
+                );
+                ui.label("…");
+                ui.add(
+                    egui::DragValue::new(&mut self.waterfall.hi_db)
+                        .range(-150.0..=30.0)
+                        .suffix(" dB"),
+                );
+            });
+            ui.end_row();
+            ui.label("Auto-Pegel");
+            ui.checkbox(&mut c.auto_levels, "nach dem Start");
+            ui.end_row();
+        });
+        self.spectrum.fill = self.cfg.fill;
+        self.spectrum.fill_alpha = self.cfg.fill_alpha;
+        if self.spectrum.hi_db < self.spectrum.lo_db + 10.0 {
+            self.spectrum.hi_db = self.spectrum.lo_db + 10.0;
+        }
+        if self.waterfall.hi_db < self.waterfall.lo_db + 5.0 {
+            self.waterfall.hi_db = self.waterfall.lo_db + 5.0;
         }
     }
 
@@ -350,7 +547,8 @@ impl WdApp {
         let ctx = ui.ctx().clone();
         let avail = ui.available_size();
         let axis_h = 30.0;
-        let spec_h = if self.show_waterfall {
+        let show_wf = self.cfg.show_waterfall;
+        let spec_h = if show_wf {
             (avail.y - axis_h) * 0.42
         } else {
             avail.y - axis_h
@@ -363,8 +561,8 @@ impl WdApp {
         self.spectrum.paint_grid(&painter, rect, &self.view);
         let traces = Traces {
             live: &self.live,
-            avg: self.show_avg.then_some(&self.avg[..]),
-            peak: self.show_peak.then_some(&self.peak[..]),
+            avg: self.cfg.show_avg.then_some(&self.avg[..]),
+            peak: self.cfg.show_peak.then_some(&self.peak[..]),
         };
         self.spectrum
             .paint(&painter, rect, &self.view, &self.grid, traces);
@@ -392,7 +590,7 @@ impl WdApp {
         spectrum::paint_freq_axis(&painter_ax, resp_ax.rect, &self.view, self.band);
 
         // Wasserfall
-        if self.show_waterfall {
+        if show_wf {
             let h = ui.available_height().max(10.0);
             let (resp_w, painter_w) =
                 ui.allocate_painter(vec2(avail.x, h), Sense::click_and_drag());
@@ -454,7 +652,7 @@ impl WdApp {
                 now,
                 self.opts.renderer,
                 self.band.label(),
-                if self.show_waterfall { "an" } else { "aus" },
+                if self.cfg.show_waterfall { "an" } else { "aus" },
                 s.frames as f64 / now,
                 s.ui_s / s.frames as f64 * 1000.0,
                 s.gen_s / s.frames as f64 * 1000.0,
@@ -487,6 +685,20 @@ impl WdApp {
             }
         }
     }
+
+    /// Aktuellen Zustand in die Einstellungen übernehmen
+    fn collect_settings(&mut self) {
+        let l = self.levels();
+        self.cfg.set_levels(self.band, l);
+        self.cfg.band = self.band;
+        self.cfg.source = self.src.kind.key().into();
+        self.cfg.running = self.src.running();
+        self.cfg.demo_rate = self.src.demo_rate;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.cfg.e310 = self.src.e310.settings.clone();
+        }
+    }
 }
 
 impl eframe::App for WdApp {
@@ -498,17 +710,51 @@ impl eframe::App for WdApp {
 
         egui::Panel::top("werkzeuge").show(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status(ui));
+        if self.cfg.side_panel {
+            egui::Panel::right("einstellungen")
+                .resizable(true)
+                .default_size(320.0)
+                .size_range(240.0..=520.0)
+                .show(ui, |ui| self.side_panel(ui));
+        }
         egui::CentralPanel::default().show(ui, |ui| self.plots(ui));
 
         self.update_stats(&ctx, now, t_start.elapsed().as_secs_f64());
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(
-            1.0 / self.opts.fps.max(1) as f64,
+            1.0 / self.cfg.fps.max(1) as f64,
         ));
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if self.opts.no_save {
+            return;
+        }
+        self.collect_settings();
+        eframe::set_value(storage, eframe::APP_KEY, &self.cfg);
     }
 
     #[cfg(target_arch = "wasm32")]
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         Some(&mut *self)
+    }
+}
+
+/// Zweispaltiges Raster Beschriftung | Wert
+fn grid(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Grid::new(id)
+        .num_columns(2)
+        .spacing([10.0, 6.0])
+        .show(ui, add);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn gain_mode_label(m: wd_core::e310::GainMode) -> &'static str {
+    use wd_core::e310::GainMode;
+    match m {
+        GainMode::Manual => "manuell",
+        GainMode::SlowAttack => "AGC langsam",
+        GainMode::FastAttack => "AGC schnell",
+        GainMode::Hybrid => "AGC hybrid",
     }
 }
 

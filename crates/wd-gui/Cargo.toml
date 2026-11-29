@@ -13,14 +13,18 @@ path = "src/main.rs"
 [dependencies]
 wd-core.workspace = true
 web-time.workspace = true
+serde.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-eframe = { workspace = true, features = ["default_fonts", "glow", "wgpu", "wayland", "x11"] }
+eframe = { workspace = true, features = ["default_fonts", "glow", "wgpu", "wayland", "x11", "persistence"] }
 libc = "0.2"
 wd-sdr.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-eframe = { workspace = true, features = ["default_fonts", "glow"] }
+eframe = { workspace = true, features = ["default_fonts", "glow", "persistence"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElement"] }
+
+[dev-dependencies]
+ron = "0.12"

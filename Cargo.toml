@@ -11,11 +11,12 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/HB9HBO/WiFiDiver"
 
 [workspace.dependencies]
-wd-core = { path = "crates/wd-core" }
+wd-core = { path = "crates/wd-core", features = ["serde"] }
 wd-sdr = { path = "crates/wd-sdr" }
 eframe = { version = "0.37", default-features = false }
 egui = "0.37"
 web-time = "1"
+serde = { version = "1", features = ["derive"] }
 
 # Abhängigkeiten auch im Debug-Build optimieren (egui/wgpu sind sonst sehr langsam)
 [profile.dev.package."*"]

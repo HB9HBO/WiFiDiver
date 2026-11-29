@@ -105,6 +105,15 @@ impl E310Source {
         }
     }
 
+    /// Neue Einstellungen übernehmen; geänderte Geräteparameter gehen sofort an das Gerät.
+    /// Adresse und Port wirken erst beim nächsten Start.
+    pub fn apply(&mut self, new: E310Settings) {
+        if let Some(cmd) = new.diff_command(&self.settings) {
+            self.send_set(cmd.trim_start_matches("set "));
+        }
+        self.settings = new;
+    }
+
     pub fn set_gain(&mut self, gain_db: f32) {
         self.settings.gain_db = gain_db;
         self.send_set(&format!("gain={gain_db:.0}"));

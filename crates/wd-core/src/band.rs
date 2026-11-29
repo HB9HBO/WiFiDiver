@@ -1,5 +1,6 @@
 /// WLAN-Band mit Anzeigebereich und Kanalraster.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Band {
     B2g4,
     B5g,

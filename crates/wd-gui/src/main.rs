@@ -17,28 +17,37 @@ fn main() -> eframe::Result {
                     _ => eframe::Renderer::Glow,
                 }
             }
-            "--fps" => opts.fps = val().parse().unwrap_or(25),
-            "--rate" => opts.sweep_rate = val().parse().unwrap_or(25.0),
-            "--seconds" => opts.bench_seconds = val().parse().ok(),
+            "--fps" => opts.fps = val().parse().ok(),
+            "--rate" => opts.sweep_rate = val().parse().ok(),
+            "--seconds" => {
+                opts.bench_seconds = val().parse().ok();
+                opts.no_save = true; // Messläufe verändern die Einstellungen nicht
+            }
+            "--reset" => {
+                opts.reset = true;
+                opts.no_save = true;
+            }
             "--screenshot" => opts.screenshot = Some(val()),
             "--source" => {
-                opts.source = match val().to_lowercase().as_str() {
+                opts.source = Some(match val().to_lowercase().as_str() {
                     "e310" => SourceKind::E310,
                     _ => SourceKind::Demo,
-                }
+                })
             }
-            "--host" => opts.host = val(),
+            "--host" => opts.host = Some(val()),
             "--band" => {
-                opts.band = match val().as_str() {
+                opts.band = Some(match val().as_str() {
                     "5" => Band::B5g,
                     "6" => Band::B6g,
                     _ => Band::B2g4,
-                }
+                })
             }
             "-h" | "--help" => {
                 println!(
-                    "wifidiver [--renderer glow|wgpu] [--fps N] [--rate SWEEPS/S] [--band 2.4|5|6] [--source demo|e310] [--host ADRESSE] [--seconds N [--screenshot DATEI.ppm]]\n\
-                     --seconds: Messlauf, gibt Bildrate und CPU-Last aus und beendet sich"
+                    "wifidiver [--renderer glow|wgpu] [--fps N] [--rate SWEEPS/S] [--band 2.4|5|6] [--source demo|e310] [--host ADRESSE] [--reset] [--seconds N [--screenshot DATEI.ppm]]\n\
+                     Angegebene Optionen haben Vorrang vor den gespeicherten Einstellungen.\n\
+                     --reset:   mit Standardwerten starten, nichts speichern\n\
+                     --seconds: Messlauf, gibt Bildrate und CPU-Last aus und beendet sich (speichert nichts)"
                 );
                 return Ok(());
             }

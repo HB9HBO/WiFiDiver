@@ -17,11 +17,19 @@ Voraussetzung: Rust ab 1.95 (über rustup; das Debian-Paket ist zu alt).
 cargo run --release -p wd-gui -- --band 5
 ```
 
+Einstellungen (Quelle, Adresse, alle E310-Parameter, Band, Pegel je Band, Darstellung, Seitenleiste,
+ob die Quelle lief) werden beim Beenden und alle 30 s gespeichert: Linux `~/.local/share/wifidiver/app.ron`,
+macOS `~/Library/Application Support/wifidiver`, im Browser im localStorage. Optionen auf der
+Kommandozeile haben Vorrang; `--reset` startet mit Standardwerten, Messläufe (`--seconds`) speichern nichts.
+
 Optionen: `--renderer glow|wgpu`, `--fps N`, `--rate SWEEPS/S` (Demo), `--band 2.4|5|6`,
 `--source demo|e310`, `--host ADRESSE` (E310, Standard 192.168.10.11).
 
 E310: `e310d` muss auf dem Gerät laufen (siehe Haupt-README, *E310 über das Netz*). In der Oberfläche
-*E310 (Netz)* wählen, Adresse eintragen, *Start*. Gain ist live einstellbar. *Auto-Pegel* setzt die
+Seitenleiste *Einstellungen*: *E310 (Netz)* wählen, Adresse eintragen, *Start*. Alle Geräteparameter
+(Abtastrate, Verstärkung, Gain, FFT, Mittelungen, Bandbreite, Einschwingzeit, Max. Sweeps/s, Max. Werte)
+gehen bei Änderung sofort an das Gerät – nur die geänderten Werte; Adresse, Port und RF-Port erst beim
+nächsten Start. *Auto-Pegel* setzt die
 Wasserfallfarben und den Spektrumbereich (geschieht auch automatisch nach dem Start); eine neue
 Farbskala gilt auch für die schon gezeichneten Zeilen.
 Mausrad = Zoom, Ziehen = Verschieben, Doppelklick = ganzes Band.

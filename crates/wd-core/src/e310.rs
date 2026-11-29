@@ -206,6 +206,7 @@ pub fn parse_info(payload: &[u8]) -> BTreeMap<String, String> {
 
 /// Verstärkungsregelung des AD9361
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum GainMode {
     Manual,
     SlowAttack,
@@ -233,6 +234,8 @@ impl GainMode {
 
 /// Einstellungen des E310; Standardwerte wie in der Python-Version
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct E310Settings {
     pub host: String,
     pub port: u16,
@@ -274,26 +277,47 @@ impl Default for E310Settings {
 }
 
 impl E310Settings {
-    /// Vollständiger `set`-Befehl (ohne Zeilenende)
-    pub fn set_command(&self) -> String {
-        let mut s = format!(
-            "set rate={} gain_mode={} gain={:.0} fft={} avg={} usable={:.3} settle={:.0} max_rate={} max_bins={}",
-            fmt_g(self.rate_msps),
-            self.gain_mode.as_str(),
-            self.gain_db,
-            self.fft_size,
-            self.averages,
-            self.usable,
-            self.settle_ms * 1000.0,
-            self.max_rate,
-            self.max_bins
-        );
+    /// `key=value` aller Geräteeinstellungen (ohne Adresse/Port); RF-Port nur, wenn gesetzt
+    pub fn args(&self) -> Vec<(&'static str, String)> {
+        let mut v = vec![
+            ("rate", fmt_g(self.rate_msps)),
+            ("gain_mode", self.gain_mode.as_str().to_string()),
+            ("gain", format!("{:.0}", self.gain_db)),
+            ("fft", self.fft_size.to_string()),
+            ("avg", self.averages.to_string()),
+            ("usable", format!("{:.3}", self.usable)),
+            ("settle", format!("{:.0}", self.settle_ms * 1000.0)),
+            ("max_rate", self.max_rate.to_string()),
+            ("max_bins", self.max_bins.to_string()),
+        ];
         let port = self.rf_port.trim();
         if !port.is_empty() {
-            s.push_str(" port=");
-            s.push_str(port);
+            v.push(("port", port.to_string()));
         }
-        s
+        v
+    }
+
+    /// `set`-Befehl nur mit den gegenüber `old` geänderten Werten; `None` = nichts geändert.
+    /// e310d übernimmt alle Werte im laufenden Betrieb.
+    pub fn diff_command(&self, old: &E310Settings) -> Option<String> {
+        let old: Vec<_> = old.args();
+        let changed: Vec<String> = self
+            .args()
+            .into_iter()
+            .filter(|kv| !old.contains(kv))
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        (!changed.is_empty()).then(|| format!("set {}", changed.join(" ")))
+    }
+
+    /// Vollständiger `set`-Befehl (ohne Zeilenende)
+    pub fn set_command(&self) -> String {
+        let kv: Vec<String> = self
+            .args()
+            .into_iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        format!("set {}", kv.join(" "))
     }
 }
 
@@ -379,5 +403,14 @@ mod tests {
             "start 2400.000000 2500.000000"
         );
         assert_eq!(fmt_g(20.0), "20");
+
+        let mut n = s.clone();
+        assert_eq!(n.diff_command(&s), None);
+        n.gain_db = 33.0;
+        n.averages = 8;
+        assert_eq!(n.diff_command(&s).as_deref(), Some("set gain=33 avg=8"));
+        n.host = "anders".into(); // Adresse ist kein Geräteparameter
+        n.gain_db = 50.0;
+        assert_eq!(n.diff_command(&s).as_deref(), Some("set avg=8"));
     }
 }

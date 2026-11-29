@@ -19,6 +19,24 @@ impl SourceKind {
         return &[SourceKind::Demo];
     }
 
+    /// Schlüssel für die gespeicherten Einstellungen
+    pub fn key(self) -> &'static str {
+        match self {
+            SourceKind::Demo => "demo",
+            #[cfg(not(target_arch = "wasm32"))]
+            SourceKind::E310 => "e310",
+        }
+    }
+
+    /// Unbekannt oder auf dieser Plattform nicht verfügbar → Demo
+    pub fn from_key(key: &str) -> Self {
+        Self::all()
+            .iter()
+            .copied()
+            .find(|k| k.key() == key)
+            .unwrap_or(SourceKind::Demo)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             SourceKind::Demo => "Demo",

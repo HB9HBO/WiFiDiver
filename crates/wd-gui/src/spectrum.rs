@@ -23,6 +23,7 @@ pub struct Traces<'a> {
 pub struct Spectrum {
     pub lo_db: f32,
     pub hi_db: f32,
+    pub fill: bool,
     pub fill_alpha: f32,
     cols: Vec<f32>,
     pts: Vec<Pos2>,
@@ -33,6 +34,7 @@ impl Default for Spectrum {
         Self {
             lo_db: -105.0,
             hi_db: -25.0,
+            fill: true,
             fill_alpha: 0.30,
             cols: Vec::new(),
             pts: Vec::new(),
@@ -161,7 +163,7 @@ impl Spectrum {
             self.trace(&clip, rect, ncols, PEAK, false);
         }
         self.columns(t.live, grid, view, rect, ncols);
-        self.trace(&clip, rect, ncols, LIVE, true);
+        self.trace(&clip, rect, ncols, LIVE, self.fill);
     }
 }
 

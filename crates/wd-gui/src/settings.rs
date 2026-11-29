@@ -1,0 +1,112 @@
+//! Gespeicherte Einstellungen (nativ: `~/.local/share/wifidiver/app.ron`, Browser: localStorage).
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use wd_core::{Band, e310::E310Settings};
+
+/// Pegelbereiche einer Darstellung (je Band gespeichert)
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Levels {
+    pub wf_lo: f32,
+    pub wf_hi: f32,
+    pub sp_lo: f32,
+    pub sp_hi: f32,
+}
+
+impl Default for Levels {
+    fn default() -> Self {
+        Self {
+            wf_lo: -100.0,
+            wf_hi: -40.0,
+            sp_lo: -105.0,
+            sp_hi: -25.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// "demo" oder "e310"
+    pub source: String,
+    /// Quelle lief beim Beenden → beim nächsten Start wieder starten
+    pub running: bool,
+    pub band: Band,
+    pub fps: u32,
+    pub show_waterfall: bool,
+    pub show_avg: bool,
+    pub show_peak: bool,
+    pub fill: bool,
+    pub fill_alpha: f32,
+    /// Pegel nach jedem Start automatisch setzen
+    pub auto_levels: bool,
+    /// je Band (Schlüssel: Band-Bezeichnung)
+    pub levels: BTreeMap<String, Levels>,
+    pub side_panel: bool,
+    pub demo_rate: f32,
+    pub e310: E310Settings,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            source: "demo".into(),
+            running: true,
+            band: Band::B2g4,
+            fps: 25,
+            show_waterfall: true,
+            show_avg: true,
+            show_peak: true,
+            fill: true,
+            fill_alpha: 0.30,
+            auto_levels: true,
+            levels: BTreeMap::new(),
+            side_panel: true,
+            demo_rate: 25.0,
+            e310: E310Settings::default(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn levels_for(&self, band: Band) -> Levels {
+        self.levels.get(band.label()).copied().unwrap_or_default()
+    }
+
+    pub fn set_levels(&mut self, band: Band, l: Levels) {
+        self.levels.insert(band.label().to_string(), l);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Alte oder unvollständige Dateien müssen sich laden lassen (fehlende Felder = Standard).
+    #[test]
+    fn partial_ron_loads() {
+        let s: Settings = ron::from_str("(fps: 10, e310: (host: \"10.0.0.2\"))").unwrap();
+        assert_eq!(s.fps, 10);
+        assert_eq!(s.e310.host, "10.0.0.2");
+        assert_eq!(s.e310.gain_db, 50.0);
+        assert!(s.show_waterfall);
+    }
+
+    #[test]
+    fn roundtrip() {
+        let mut s = Settings::default();
+        s.set_levels(
+            Band::B5g,
+            Levels {
+                wf_lo: -80.0,
+                ..Default::default()
+            },
+        );
+        let txt = ron::to_string(&s).unwrap();
+        let back: Settings = ron::from_str(&txt).unwrap();
+        assert_eq!(back, s);
+        assert_eq!(back.levels_for(Band::B5g).wf_lo, -80.0);
+        assert_eq!(back.levels_for(Band::B6g), Levels::default());
+    }
+}
