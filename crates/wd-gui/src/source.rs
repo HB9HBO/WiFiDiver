@@ -1,8 +1,11 @@
-//! Datenquellen der Oberfläche: Demo (überall, auch im Browser), E310, HackRF und UHD (nativ).
+//! Datenquellen der Oberfläche: Demo und Server (überall, auch im Browser), E310, HackRF und UHD
+//! (nativ).
 
 use std::collections::VecDeque;
 
 use wd_core::{Sweep, demo::DemoSdr};
+
+use crate::remote::Remote;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceKind {
@@ -13,6 +16,8 @@ pub enum SourceKind {
     HackRf,
     #[cfg(not(target_arch = "wasm32"))]
     Uhd,
+    /// `wifidiver --server` über das Netz
+    Server,
 }
 
 impl SourceKind {
@@ -23,9 +28,10 @@ impl SourceKind {
             SourceKind::HackRf,
             SourceKind::Uhd,
             SourceKind::E310,
+            SourceKind::Server,
         ];
         #[cfg(target_arch = "wasm32")]
-        return &[SourceKind::Demo];
+        return &[SourceKind::Demo, SourceKind::Server];
     }
 
     /// Schlüssel für die gespeicherten Einstellungen und `--source`
@@ -38,6 +44,7 @@ impl SourceKind {
             SourceKind::HackRf => "hackrf",
             #[cfg(not(target_arch = "wasm32"))]
             SourceKind::Uhd => "uhd",
+            SourceKind::Server => "server",
         }
     }
 
@@ -60,6 +67,7 @@ impl SourceKind {
             SourceKind::HackRf => "HackRF One",
             #[cfg(not(target_arch = "wasm32"))]
             SourceKind::Uhd => "USRP (UHD)",
+            SourceKind::Server => "Server (Netz)",
         }
     }
 }
@@ -77,6 +85,7 @@ pub struct Sources {
     pub hackrf: wd_sdr::hackrf::HackrfSource,
     #[cfg(not(target_arch = "wasm32"))]
     pub uhd: wd_sdr::uhd::UhdSource,
+    pub remote: Remote,
     /// Zustand (Verbinden …) bzw. letzter Fehler
     pub state: String,
     pub error: String,
@@ -99,6 +108,7 @@ impl Sources {
             hackrf: wd_sdr::hackrf::HackrfSource::new(Default::default()),
             #[cfg(not(target_arch = "wasm32"))]
             uhd: wd_sdr::uhd::UhdSource::new(Default::default()),
+            remote: Remote::default(),
             state: String::new(),
             error: String::new(),
             sweep_times: VecDeque::new(),
@@ -116,7 +126,12 @@ impl Sources {
 
     /// Quelle für den Bereich `lo..hi` (MHz) starten bzw. neu starten.
     pub fn start(&mut self, lo: f64, hi: f64, now: f64) {
-        self.stop();
+        if self.kind == SourceKind::Server {
+            // kein Stopp vorab: der Server startet selbst neu
+            self.running = false;
+        } else {
+            self.stop();
+        }
         self.error.clear();
         self.state.clear();
         self.sweep_times.clear();
@@ -131,6 +146,10 @@ impl Sources {
             SourceKind::HackRf => self.hackrf.start(lo, hi),
             #[cfg(not(target_arch = "wasm32"))]
             SourceKind::Uhd => self.uhd.start(lo, hi),
+            SourceKind::Server => {
+                self.remote.start(lo, hi, now);
+                Some((lo, hi))
+            }
         };
         match started {
             Some(r) => {
@@ -157,10 +176,20 @@ impl Sources {
             SourceKind::HackRf => (wd_core::hackrf::F_MIN_MHZ, wd_core::hackrf::F_MAX_MHZ),
             #[cfg(not(target_arch = "wasm32"))]
             SourceKind::Uhd => (self.uhd.f_min_mhz, self.uhd.f_max_mhz),
+            SourceKind::Server => self
+                .remote
+                .status
+                .as_ref()
+                .map(|s| s.device)
+                .filter(|d| d.1 > d.0)
+                .unwrap_or((1.0, 7250.0)),
         }
     }
 
     pub fn stop(&mut self) {
+        if self.kind == SourceKind::Server && self.running {
+            self.remote.stop();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.e310.stop();
@@ -174,6 +203,9 @@ impl Sources {
     pub fn set_kind(&mut self, kind: SourceKind) {
         if kind != self.kind {
             self.stop();
+            if self.kind == SourceKind::Server {
+                self.remote.disconnect();
+            }
             self.error.clear();
             self.kind = kind;
         }
@@ -187,7 +219,7 @@ impl Sources {
         }
         #[cfg(not(target_arch = "wasm32"))]
         let events = match self.kind {
-            SourceKind::Demo => Vec::new(),
+            SourceKind::Demo | SourceKind::Server => Vec::new(),
             SourceKind::E310 => self.e310.poll(),
             SourceKind::HackRf => self.hackrf.poll(),
             SourceKind::Uhd => self.uhd.poll(),
@@ -200,6 +232,24 @@ impl Sources {
             while self.next_demo <= now {
                 out.push(self.demo.sweep(self.range.0, self.range.1, self.next_demo));
                 self.next_demo += dt;
+            }
+        }
+        if self.kind == SourceKind::Server {
+            self.remote.poll(now, out);
+            let r = &self.remote;
+            match (&r.status, r.connected) {
+                (Some(s), true) => {
+                    self.state = if s.running {
+                        s.state.clone()
+                    } else {
+                        "am Server gestoppt".into()
+                    };
+                    self.error = s.error.clone();
+                }
+                _ => {
+                    self.state = format!("verbinde mit {} …", r.url());
+                    self.error = r.error.clone();
+                }
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -230,8 +280,34 @@ impl Sources {
         self.sweep_times.len() as f64 / 2.0
     }
 
+    /// Schlüssel für den Pegel-Offset (am Server: dessen Quelle)
+    pub fn offset_key(&self) -> &str {
+        match self.kind {
+            SourceKind::Server if !self.remote.kind().is_empty() => self.remote.kind(),
+            k => k.key(),
+        }
+    }
+
     /// Text für die Statuszeile
     pub fn status_text(&self) -> String {
+        if self.kind == SourceKind::Server {
+            let r = &self.remote;
+            let a = if r.addr.trim().is_empty() {
+                "127.0.0.1"
+            } else {
+                r.addr.trim()
+            };
+            return match (&r.status, r.connected) {
+                (Some(s), true) => format!(
+                    "Server {a}: {} ({:.0} Zeilen/s, {} Oberfl.)",
+                    s.text,
+                    r.row_rate(),
+                    s.clients
+                ),
+                _ if !r.error.is_empty() => format!("Server {a}: {}", r.error),
+                _ => format!("Server {a}: nicht verbunden"),
+            };
+        }
         let name = match self.kind {
             #[cfg(not(target_arch = "wasm32"))]
             SourceKind::E310 => format!("E310 {}", self.e310.settings.host),

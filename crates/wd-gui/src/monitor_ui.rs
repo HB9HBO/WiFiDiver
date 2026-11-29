@@ -53,6 +53,7 @@ pub struct MonitorUi {
     pub snap: Option<Box<Snapshot>>,
     pub error: String,
     /// Interface, für das `allowed` gilt
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     allowed_for: String,
     allowed: Vec<u32>,
     sub: Sub,

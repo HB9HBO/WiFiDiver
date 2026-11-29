@@ -101,6 +101,23 @@ den Monitormodus gleich.
 Messlauf: `--seconds 15` gibt Bildrate, Zeit pro Bild und CPU-Last des Prozesses aus und beendet sich;
 mit `--screenshot bild.ppm` zusätzlich ein Bildschirmfoto.
 
+## Server ohne Bildschirm (M4)
+
+```
+cd crates/wd-gui && trunk build --release && cd ../..   # Web-Oberfläche (einmalig bzw. nach Änderungen)
+cargo run --release -p wd-gui -- --server                # lauscht auf 0.0.0.0:8090
+```
+
+Im Browser eines anderen Geräts `http://RECHNER:8090/` öffnen: Die Seite verbindet sich selbst mit
+dem Server (Quelle *Server (Netz)*). Der Server betreibt die SDR-Quelle (Demo, E310, HackRF, USRP),
+rastert die Sweeps und schickt 25 Zeilen/s mit 1 Byte pro Wert (~300 kbit/s); Spektrum, Wasserfall
+und Signalerkennung rechnet die Oberfläche. Quelle und ihre Einstellungen werden in der Seitenleiste
+am Server geändert und dort gespeichert (`~/.local/share/wifidiver/server.json`). Auch die native
+Oberfläche kann sich verbinden: `wifidiver --source server --host RECHNER[:PORT]`.
+Optionen: `--listen [ADRESSE:]PORT`, `--web DIST-VERZEICHNIS`. Gemessen (E310, 2.4 GHz): Server
+0,2 % CPU ohne, 0,5 % mit einer Oberfläche. Noch offen: WLAN über den Server, Anmeldung (Token),
+systemd-Dienst – bis dahin nur in vertrauenswürdigen Netzen betreiben.
+
 ## Im Browser
 
 ```

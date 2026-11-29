@@ -15,10 +15,13 @@ wd-core.workspace = true
 web-time.workspace = true
 serde.workspace = true
 egui_extras = { version = "0.37", default-features = false }
+ewebsock = "0.8.0"
+serde_json = "1.0.154"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 eframe = { workspace = true, features = ["default_fonts", "glow", "wgpu", "wayland", "x11", "persistence"] }
 libc = "0.2"
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
 wd-sdr.workspace = true
 wd-wifi.workspace = true
 
@@ -26,7 +29,7 @@ wd-wifi.workspace = true
 eframe = { workspace = true, features = ["default_fonts", "glow", "persistence"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElement"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElement", "Element", "Location"] }
 
 [dev-dependencies]
 ron = "0.12"

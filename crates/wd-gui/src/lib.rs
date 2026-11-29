@@ -3,6 +3,10 @@
 pub mod app;
 pub mod history;
 pub mod monitor_ui;
+pub mod proto;
+pub mod remote;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod server;
 pub mod settings;
 pub mod source;
 pub mod spectrum;

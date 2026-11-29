@@ -284,6 +284,7 @@ impl Wifi {
             self.status = "Demo-Daten".into();
             return true;
         }
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut changed = false;
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(sc) = &self.scanner {

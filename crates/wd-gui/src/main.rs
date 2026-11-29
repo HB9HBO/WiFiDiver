@@ -9,6 +9,8 @@ fn main() -> eframe::Result {
     unsafe { wd_sdr::uhd::prepare_env() };
 
     let mut opts = AppOptions::default();
+    let mut server = false;
+    let mut srv = wd_gui::server::ServerOptions::default();
     let mut renderer = eframe::Renderer::Glow;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -43,6 +45,17 @@ fn main() -> eframe::Result {
             "--details" => opts.details = Some(val()),
             "--tab" => opts.tab = Some(val()),
             "--monitor" => opts.monitor = Some(val()),
+            "--server" => server = true,
+            "--listen" => {
+                let v = val();
+                // nur Port angegeben → auf allen Schnittstellen
+                srv.listen = if v.parse::<u16>().is_ok() {
+                    format!("0.0.0.0:{v}")
+                } else {
+                    v
+                };
+            }
+            "--web" => srv.web = val().into(),
             "--wifi" => {
                 opts.wifi = Some(if val() == "demo" {
                     "demo".into()
@@ -68,15 +81,25 @@ fn main() -> eframe::Result {
             }
             "-h" | "--help" => {
                 println!(
-                    "wifidiver [--renderer glow|wgpu] [--fps N] [--rate SWEEPS/S] [--band 2.4|5|6] [--source demo|hackrf|uhd|e310] [--host ADRESSE] [--range MIN:MAX] [--wifi demo|system] [--scale 1.25|125%] [--details BSSID] [--tab netze|verlauf|details|verbindung|monitor] [--monitor IFACE] [--reset] [--seconds N [--screenshot DATEI.ppm]]\n\
+                    "wifidiver [--renderer glow|wgpu] [--fps N] [--rate SWEEPS/S] [--band 2.4|5|6] [--source demo|hackrf|uhd|e310|server] [--host ADRESSE] [--range MIN:MAX] [--wifi demo|system] [--scale 1.25|125%] [--details BSSID] [--tab netze|verlauf|details|verbindung|monitor] [--monitor IFACE] [--reset] [--seconds N [--screenshot DATEI.ppm]]\n\
+                     wifidiver --server [--listen [ADRESSE:]PORT] [--web DIST-VERZEICHNIS]\n\
                      Angegebene Optionen haben Vorrang vor den gespeicherten Einstellungen.\n\
                      --reset:   mit Standardwerten starten, nichts speichern\n\
-                     --seconds: Messlauf, gibt Bildrate und CPU-Last aus und beendet sich (speichert nichts)"
+                     --seconds: Messlauf, gibt Bildrate und CPU-Last aus und beendet sich (speichert nichts)\n\
+                     --server:  ohne Fenster; Oberfläche im Browser unter http://RECHNER:8090/\n\
+                     --source server --host RECHNER[:PORT]: diese Oberfläche mit einem Server verbinden"
                 );
                 return Ok(());
             }
             other => eprintln!("unbekannte Option {other}"),
         }
+    }
+    if server {
+        if let Err(e) = wd_gui::server::run(srv) {
+            eprintln!("Server: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
     }
     opts.renderer = match renderer {
         eframe::Renderer::Wgpu => "wgpu".into(),
