@@ -647,6 +647,8 @@ impl Wifi {
         let mut list_op: Option<(String, bool)> = None;
         let mut open_dialog = false;
         let row_h = 20.0;
+        // Text nicht markierbar: sonst fängt er den Klick ab und die Zeile wird nicht gewählt
+        ui.style_mut().interaction.selectable_labels = false;
         let mut tb = TableBuilder::new(ui)
             .id_salt("ap_tabelle")
             .striped(true)

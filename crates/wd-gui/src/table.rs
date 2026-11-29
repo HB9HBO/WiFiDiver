@@ -83,6 +83,8 @@ pub fn show(
     };
     let mut sort_click = None;
     let row_h = 20.0;
+    // Text nicht markierbar: sonst fängt er den Klick ab und die Zeile wird nicht gewählt
+    ui.style_mut().interaction.selectable_labels = false;
     let mut tb = TableBuilder::new(ui)
         .id_salt(id)
         .striped(true)
