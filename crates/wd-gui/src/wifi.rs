@@ -23,7 +23,8 @@ pub struct WifiSettings {
     pub paused: bool,
     pub filter: String,
     pub only_band: bool,
-    pub show_curves: bool,
+    /// Deckkraft der AP-Kurven (0 = ausgeblendet, 1 = volle Stärke)
+    pub ap_alpha: f32,
     pub sort: SortCol,
     pub sort_desc: bool,
 }
@@ -41,7 +42,7 @@ impl Default for WifiSettings {
             paused: false,
             filter: String::new(),
             only_band: false,
-            show_curves: true,
+            ap_alpha: 1.0,
             sort: SortCol::Signal,
             sort_desc: true,
         }
@@ -557,7 +558,7 @@ impl Wifi {
         sp: &Spectrum,
         band: Band,
     ) {
-        if !self.cfg.show_curves {
+        if self.cfg.ap_alpha <= 0.0 {
             return;
         }
         let clip = painter.with_clip_rect(rect);
@@ -597,7 +598,13 @@ impl Wifi {
             };
             // Füllung als Streifen (die Kurve ist nicht konvex)
             let base = bottom;
-            let fill = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), fill_a);
+            let k = self.cfg.ap_alpha.clamp(0.0, 1.0);
+            let fill = Color32::from_rgba_unmultiplied(
+                col.r(),
+                col.g(),
+                col.b(),
+                (fill_a as f32 * k) as u8,
+            );
             let mut mesh = egui::Mesh::default();
             for w in pts.windows(2) {
                 let i = mesh.vertices.len() as u32;
@@ -612,7 +619,8 @@ impl Wifi {
                 col
             } else {
                 col.gamma_multiply(0.7)
-            };
+            }
+            .gamma_multiply(k);
             clip.add(Shape::line(
                 std::mem::take(&mut pts),
                 Stroke::new(if sel { 3.0 } else { 1.5 }, line),
@@ -657,7 +665,7 @@ impl Wifi {
 
     /// AP unter dem Mauszeiger im Spektrum (die am knappsten getroffene Kurve)
     pub fn hit(&self, f: f64, db: f32, band: Band) -> Option<Mac> {
-        if !self.cfg.show_curves {
+        if self.cfg.ap_alpha <= 0.0 {
             return None;
         }
         self.aps

@@ -11,6 +11,8 @@ use crate::view::{FreqView, channel_at};
 pub const LIVE: Color32 = Color32::from_rgb(70, 220, 100);
 pub const AVG: Color32 = Color32::from_rgb(90, 160, 255);
 pub const PEAK: Color32 = Color32::from_rgb(240, 190, 60);
+/// Kanalnummern auf der Frequenzachse
+const CHANNEL: Color32 = Color32::from_rgb(240, 190, 60);
 const GRID_LINE: Color32 = Color32::from_gray(48);
 const LABEL: Color32 = Color32::from_gray(150);
 
@@ -25,6 +27,10 @@ pub struct Spectrum {
     pub hi_db: f32,
     pub fill: bool,
     pub fill_alpha: f32,
+    pub show_live: bool,
+    pub live_color: Color32,
+    pub peak_color: Color32,
+    pub avg_color: Color32,
     cols: Vec<f32>,
     pts: Vec<Pos2>,
 }
@@ -36,6 +42,10 @@ impl Default for Spectrum {
             hi_db: -25.0,
             fill: true,
             fill_alpha: 0.30,
+            show_live: true,
+            live_color: LIVE,
+            peak_color: PEAK,
+            avg_color: AVG,
             cols: Vec::new(),
             pts: Vec::new(),
         }
@@ -156,14 +166,16 @@ impl Spectrum {
         let clip = painter.with_clip_rect(rect);
         if let Some(avg) = t.avg {
             self.columns(avg, grid, view, rect, ncols);
-            self.trace(&clip, rect, ncols, AVG, false);
+            self.trace(&clip, rect, ncols, self.avg_color, false);
         }
         if let Some(peak) = t.peak {
             self.columns(peak, grid, view, rect, ncols);
-            self.trace(&clip, rect, ncols, PEAK, false);
+            self.trace(&clip, rect, ncols, self.peak_color, false);
         }
-        self.columns(t.live, grid, view, rect, ncols);
-        self.trace(&clip, rect, ncols, LIVE, self.fill);
+        if self.show_live {
+            self.columns(t.live, grid, view, rect, ncols);
+            self.trace(&clip, rect, ncols, self.live_color, self.fill);
+        }
     }
 }
 
@@ -212,7 +224,7 @@ pub fn paint_freq_axis(painter: &Painter, rect: Rect, view: &FreqView, band: Ban
                 Align2::CENTER_BOTTOM,
                 ch.to_string(),
                 font.clone(),
-                PEAK.gamma_multiply(0.8),
+                CHANNEL.gamma_multiply(0.8),
             );
         }
     }

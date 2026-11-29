@@ -48,6 +48,15 @@ pub struct Settings {
     /// Sweep-Bereich je Band in MHz (fehlt = ganzes Band)
     pub ranges: BTreeMap<String, (f64, f64)>,
     pub side_panel: bool,
+    pub show_live: bool,
+    /// Glättung des Live-Spektrums in % (0 = aus, 100 = Mittel über ca. 10 Sweeps)
+    pub live_avg: f32,
+    /// Kurvenfarben (RGB)
+    pub color_live: [u8; 3],
+    pub color_peak: [u8; 3],
+    pub color_avg: [u8; 3],
+    /// Zeilen im Wasserfall (Verlauf: Zeilen × 40 ms)
+    pub wf_rows: usize,
     pub demo_rate: f32,
     pub e310: E310Settings,
     pub hackrf: HackrfSettings,
@@ -75,6 +84,12 @@ impl Default for Settings {
             levels: BTreeMap::new(),
             ranges: BTreeMap::new(),
             side_panel: true,
+            show_live: true,
+            live_avg: 0.0,
+            color_live: rgb(crate::spectrum::LIVE),
+            color_peak: rgb(crate::spectrum::PEAK),
+            color_avg: rgb(crate::spectrum::AVG),
+            wf_rows: 512,
             demo_rate: 25.0,
             e310: E310Settings::default(),
             hackrf: HackrfSettings::default(),
@@ -84,6 +99,10 @@ impl Default for Settings {
             ui_scale: 1.0,
         }
     }
+}
+
+pub fn rgb(c: eframe::egui::Color32) -> [u8; 3] {
+    [c.r(), c.g(), c.b()]
 }
 
 impl Settings {

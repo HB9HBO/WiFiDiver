@@ -67,6 +67,15 @@ impl Waterfall {
     }
 
     /// Neues Raster (anderes Band oder anderer Sweep-Bereich): Inhalt verwerfen.
+    /// Anzahl Zeilen ändern (Verlauf wird geleert)
+    pub fn set_rows(&mut self, rows: usize) {
+        if rows != self.rows {
+            self.rows = rows.max(2);
+            self.times = vec![f64::NAN; self.rows];
+            self.reset(self.grid);
+        }
+    }
+
     pub fn reset(&mut self, grid: Grid) {
         self.grid = grid;
         self.tex = None;

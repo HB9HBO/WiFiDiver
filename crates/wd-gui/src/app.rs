@@ -16,7 +16,8 @@ use crate::{
 
 /// Wasserfall: alle Sweeps eines 40-ms-Takts ergeben eine Zeile (höchstens 25 Zeilen/s)
 const ROW_INTERVAL: f64 = 0.040;
-const WATERFALL_ROWS: usize = 512;
+const WF_ROWS_MIN: usize = 50;
+const WF_ROWS_MAX: usize = 2000;
 /// Auto-Pegel nach so vielen Sweeps nach dem Start
 const AUTO_LEVEL_SWEEPS: usize = 40;
 
@@ -156,7 +157,7 @@ impl WdApp {
             tick_has_data: false,
             tmp: Vec::new(),
             spectrum,
-            waterfall: Waterfall::new(grid, WATERFALL_ROWS),
+            waterfall: Waterfall::new(grid, cfg.wf_rows.clamp(WF_ROWS_MIN, WF_ROWS_MAX)),
             auto_level_in: None,
             t0: Instant::now(),
             next_row: 0.0,
@@ -174,6 +175,7 @@ impl WdApp {
             app.wifi.selected = Some(m);
             app.wifi.tab = crate::wifi::Tab::Details;
         }
+        app.apply_display();
         app.apply_levels(app.cfg.levels_for(band));
         app.set_band(band);
         if running {
@@ -279,11 +281,20 @@ impl WdApp {
         let g0 = Instant::now();
         let mut sweeps = std::mem::take(&mut self.sweeps);
         self.src.poll(now, &mut sweeps);
+        // Glättung des Live-Spektrums: exponentielles Mittel in dB (wie gqrx/Python-Version)
+        let la = 1.0 / (1.0 + self.cfg.live_avg.clamp(0.0, 100.0) / 10.0);
         for s in &sweeps {
             self.grid.resample_max(s, &mut self.tmp);
             for i in 0..self.grid.n {
                 let v = self.tmp[i];
-                self.live[i] = v;
+                let l = self.live[i];
+                self.live[i] = if la >= 1.0 || l.is_nan() {
+                    v
+                } else if v.is_nan() {
+                    l
+                } else {
+                    l + la * (v - l)
+                };
                 self.tick_max[i] = nan_max(self.tick_max[i], v);
                 self.peak[i] = nan_max(self.peak[i], v);
                 let a = self.avg[i];
@@ -831,8 +842,14 @@ impl WdApp {
                 w.set_paused(p);
             }
             ui.end_row();
-            ui.label("Kanalgraph");
-            ui.checkbox(&mut w.cfg.show_curves, "AP-Kurven");
+            ui.label("WLAN-Kanäle");
+            ui.add(
+                egui::Slider::new(&mut w.cfg.ap_alpha, 0.0..=1.0)
+                    .custom_formatter(|v, _| format!("{:.0} %", v * 100.0)),
+            )
+            .on_hover_text(
+                "Deckkraft der WLAN-Kanäle im Spektrum: 100 % = volle Stärke, 0 % = ausgeblendet",
+            );
             ui.end_row();
         });
         #[cfg(not(target_arch = "wasm32"))]
@@ -894,19 +911,50 @@ impl WdApp {
                 }
             });
             ui.end_row();
-            ui.label("Kurven");
+            ui.label("Live");
             ui.horizontal(|ui| {
-                ui.checkbox(&mut c.show_avg, "Mittelwert");
-                ui.checkbox(&mut c.show_peak, "Peak");
+                ui.checkbox(&mut c.show_live, "");
+                ui.color_edit_button_srgb(&mut c.color_live);
             });
             ui.end_row();
-            ui.label("Füllung");
+            ui.label("  Mittelung").on_hover_text(
+                "Glättet das Live-Spektrum über mehrere Sweeps (0 % = aus, 100 % = Mittel über ca. 10 Sweeps)",
+            );
+            ui.add(
+                egui::Slider::new(&mut c.live_avg, 0.0..=100.0)
+                    .step_by(5.0)
+                    .custom_formatter(|v, _| format!("{v:.0} %")),
+            );
+            ui.end_row();
+            ui.label("  Füllung");
             ui.horizontal(|ui| {
                 ui.checkbox(&mut c.fill, "");
                 ui.add_enabled(
                     c.fill,
-                    egui::Slider::new(&mut c.fill_alpha, 0.05..=0.8).show_value(false),
+                    egui::Slider::new(&mut c.fill_alpha, 0.05..=0.8)
+                        .custom_formatter(|v, _| format!("{:.0} %", v * 100.0)),
                 );
+            });
+            ui.end_row();
+            ui.label("Peak-Hold");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut c.show_peak, "");
+                ui.color_edit_button_srgb(&mut c.color_peak);
+            });
+            ui.end_row();
+            ui.label("Mittelwert");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut c.show_avg, "");
+                ui.color_edit_button_srgb(&mut c.color_avg);
+                if ui
+                    .small_button("Standardfarben")
+                    .on_hover_text("Farben der Kurven zurücksetzen")
+                    .clicked()
+                {
+                    let d = Settings::default();
+                    (c.color_live, c.color_peak, c.color_avg) =
+                        (d.color_live, d.color_peak, d.color_avg);
+                }
             });
             ui.end_row();
             ui.label("Spektrum");
@@ -927,6 +975,15 @@ impl WdApp {
             ui.label("Wasserfall");
             ui.checkbox(&mut c.show_waterfall, "anzeigen");
             ui.end_row();
+            ui.label("  Zeilen").on_hover_text(
+                "Länge des Verlaufs; eine Zeile je 40 ms. Ändern leert den Wasserfall.",
+            );
+            ui.add(
+                egui::Slider::new(&mut c.wf_rows, WF_ROWS_MIN..=WF_ROWS_MAX)
+                    .logarithmic(true)
+                    .custom_formatter(|v, _| format!("{v:.0} ({:.0} s)", v * ROW_INTERVAL)),
+            );
+            ui.end_row();
             ui.label("Farben");
             ui.horizontal(|ui| {
                 ui.add(
@@ -946,14 +1003,27 @@ impl WdApp {
             ui.checkbox(&mut c.auto_levels, "nach dem Start");
             ui.end_row();
         });
-        self.spectrum.fill = self.cfg.fill;
-        self.spectrum.fill_alpha = self.cfg.fill_alpha;
+        self.apply_display();
         if self.spectrum.hi_db < self.spectrum.lo_db + 10.0 {
             self.spectrum.hi_db = self.spectrum.lo_db + 10.0;
         }
         if self.waterfall.hi_db < self.waterfall.lo_db + 5.0 {
             self.waterfall.hi_db = self.waterfall.lo_db + 5.0;
         }
+    }
+
+    /// Darstellungs-Einstellungen auf Spektrum und Wasserfall übertragen
+    fn apply_display(&mut self) {
+        let c = &self.cfg;
+        let col = |v: [u8; 3]| Color32::from_rgb(v[0], v[1], v[2]);
+        self.spectrum.fill = c.fill;
+        self.spectrum.fill_alpha = c.fill_alpha;
+        self.spectrum.show_live = c.show_live;
+        self.spectrum.live_color = col(c.color_live);
+        self.spectrum.peak_color = col(c.color_peak);
+        self.spectrum.avg_color = col(c.color_avg);
+        self.waterfall
+            .set_rows(c.wf_rows.clamp(WF_ROWS_MIN, WF_ROWS_MAX));
     }
 
     fn status(&mut self, ui: &mut egui::Ui) {
