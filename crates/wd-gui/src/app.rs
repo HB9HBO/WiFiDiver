@@ -1387,7 +1387,16 @@ impl eframe::App for WdApp {
                     .size_range(80.0..=900.0)
                     .show(ui, |ui| {
                         let now = self.now();
-                        self.wifi.bottom_ui(ui, self.band, now)
+                        // Inhalt in einem festen Rechteck (eigene Ebene, beschnitten); das Panel
+                        // belegt genau dieses Rechteck. Sonst passt sich die Höhe dem Inhalt an:
+                        // fast leere Reiter schrumpfen, Scrollbereiche wachsen von Bild zu Bild.
+                        let rect = ui.available_rect_before_wrap();
+                        let mut child = ui
+                            .new_child(egui::UiBuilder::new().max_rect(rect).layout(*ui.layout()));
+                        child.set_clip_rect(rect.intersect(ui.clip_rect()));
+                        let a = self.wifi.bottom_ui(&mut child, self.band, now);
+                        ui.advance_cursor_after_rect(rect);
+                        a
                     });
                 self.cfg.table_height = tp.response.rect.height();
                 if let Some(a) = tp.inner {
