@@ -15,6 +15,11 @@ impl Grid {
         Self { lo_mhz, hi_mhz, n }
     }
 
+    /// Anzeigeraster mit [`Self::DEFAULT_BINS`] Punkten über `(lo, hi)` (MHz)
+    pub fn from_range((lo, hi): (f64, f64)) -> Self {
+        Self::new(lo, hi, Self::DEFAULT_BINS)
+    }
+
     pub fn step(&self) -> f64 {
         (self.hi_mhz - self.lo_mhz) / self.n as f64
     }

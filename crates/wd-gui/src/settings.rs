@@ -43,6 +43,8 @@ pub struct Settings {
     pub auto_levels: bool,
     /// je Band (Schlüssel: Band-Bezeichnung)
     pub levels: BTreeMap<String, Levels>,
+    /// Sweep-Bereich je Band in MHz (fehlt = ganzes Band)
+    pub ranges: BTreeMap<String, (f64, f64)>,
     pub side_panel: bool,
     pub demo_rate: f32,
     pub e310: E310Settings,
@@ -64,6 +66,7 @@ impl Default for Settings {
             fill_alpha: 0.30,
             auto_levels: true,
             levels: BTreeMap::new(),
+            ranges: BTreeMap::new(),
             side_panel: true,
             demo_rate: 25.0,
             e310: E310Settings::default(),
@@ -76,6 +79,21 @@ impl Default for Settings {
 impl Settings {
     pub fn levels_for(&self, band: Band) -> Levels {
         self.levels.get(band.label()).copied().unwrap_or_default()
+    }
+
+    pub fn range_for(&self, band: Band) -> (f64, f64) {
+        match self.ranges.get(band.label()) {
+            Some(&(lo, hi)) => band.clamp_range(lo, hi),
+            None => band.range_mhz(),
+        }
+    }
+
+    pub fn set_range(&mut self, band: Band, r: (f64, f64)) {
+        if r == band.range_mhz() {
+            self.ranges.remove(band.label());
+        } else {
+            self.ranges.insert(band.label().to_string(), r);
+        }
     }
 
     pub fn set_levels(&mut self, band: Band, l: Levels) {

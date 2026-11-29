@@ -23,7 +23,13 @@ macOS `~/Library/Application Support/wifidiver`, im Browser im localStorage. Opt
 Kommandozeile haben Vorrang; `--reset` startet mit Standardwerten, Messläufe (`--seconds`) speichern nichts.
 
 Optionen: `--renderer glow|wgpu`, `--fps N`, `--rate SWEEPS/S` (Demo), `--band 2.4|5|6`,
-`--source demo|hackrf|uhd|e310`, `--host ADRESSE` (E310, Standard 192.168.10.11).
+`--source demo|hackrf|uhd|e310`, `--host ADRESSE` (E310, Standard 192.168.10.11), `--range MIN:MAX` (Sweep-Bereich in MHz für das Startband).
+
+Sweep-Bereich (Seitenleiste): Min/Max per Schieberegler (Neustart nach kurzer Pause) oder mit `<`/`>`
+kanalweise auf den unteren/oberen Rand eines 20-MHz-Kanals; *Ganzes Band*, *Sichtbereich* (aktueller
+Zoom). Je Band gespeichert. Das Anzeigeraster (1500 Punkte) und der Wasserfall folgen dem Bereich,
+ausserhalb wird das Spektrum abgedunkelt. Ein schmaler Bereich bringt mehr Sweeps/s (HackRF 2430–2470 MHz:
+~200/s statt ~80/s) und feinere Auflösung.
 
 E310: `e310d` muss auf dem Gerät laufen (siehe Haupt-README, *E310 über das Netz*). In der Oberfläche
 Seitenleiste *Einstellungen*: *E310 (Netz)* wählen, Adresse eintragen, *Start*. Alle Geräteparameter

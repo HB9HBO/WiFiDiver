@@ -33,6 +33,15 @@ fn main() -> eframe::Result {
             "--screenshot" => opts.screenshot = Some(val()),
             "--source" => opts.source = Some(SourceKind::from_key(&val())),
             "--host" => opts.host = Some(val()),
+            "--range" => {
+                let v = val();
+                opts.range = v
+                    .split_once(':')
+                    .and_then(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?)));
+                if opts.range.is_none() {
+                    eprintln!("--range erwartet MIN:MAX in MHz, z.B. 2400:2440");
+                }
+            }
             "--band" => {
                 opts.band = Some(match val().as_str() {
                     "5" => Band::B5g,
@@ -42,7 +51,7 @@ fn main() -> eframe::Result {
             }
             "-h" | "--help" => {
                 println!(
-                    "wifidiver [--renderer glow|wgpu] [--fps N] [--rate SWEEPS/S] [--band 2.4|5|6] [--source demo|hackrf|uhd|e310] [--host ADRESSE] [--reset] [--seconds N [--screenshot DATEI.ppm]]\n\
+                    "wifidiver [--renderer glow|wgpu] [--fps N] [--rate SWEEPS/S] [--band 2.4|5|6] [--source demo|hackrf|uhd|e310] [--host ADRESSE] [--range MIN:MAX] [--reset] [--seconds N [--screenshot DATEI.ppm]]\n\
                      Angegebene Optionen haben Vorrang vor den gespeicherten Einstellungen.\n\
                      --reset:   mit Standardwerten starten, nichts speichern\n\
                      --seconds: Messlauf, gibt Bildrate und CPU-Last aus und beendet sich (speichert nichts)"

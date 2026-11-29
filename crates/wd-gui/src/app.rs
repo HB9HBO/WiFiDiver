@@ -2,7 +2,7 @@
 //! Einstellungen in einer Seitenleiste, gespeichert beim Beenden.
 
 use eframe::egui::{self, Align2, Color32, FontId, RichText, Sense, vec2};
-use wd_core::{Band, Grid, Sweep, grid::nan_max};
+use wd_core::{Band, Grid, Sweep, band::MIN_SPAN_MHZ, grid::nan_max};
 use web_time::Instant;
 
 use crate::{
@@ -27,6 +27,8 @@ pub struct AppOptions {
     pub sweep_rate: Option<f32>,
     pub source: Option<SourceKind>,
     pub host: Option<String>,
+    /// Sweep-Bereich (MHz) für das Startband
+    pub range: Option<(f64, f64)>,
     /// gespeicherte Einstellungen ignorieren
     pub reset: bool,
     /// beim Beenden nicht speichern (Messläufe, --reset)
@@ -93,6 +95,10 @@ impl WdApp {
         if let Some(b) = opts.band {
             cfg.band = b;
         }
+        if let Some((lo, hi)) = opts.range {
+            let b = cfg.band;
+            cfg.set_range(b, b.clamp_range(lo, hi));
+        }
         if let Some(f) = opts.fps {
             cfg.fps = f;
         }
@@ -108,7 +114,7 @@ impl WdApp {
         }
 
         let band = cfg.band;
-        let grid = grid_for(band);
+        let grid = Grid::from_range(cfg.range_for(band));
         let mut src = Sources::new(SourceKind::from_key(&cfg.source));
         src.demo_rate = cfg.demo_rate;
         #[cfg(not(target_arch = "wasm32"))]
@@ -194,16 +200,47 @@ impl WdApp {
         self.cfg.band = band;
         self.apply_levels(self.cfg.levels_for(band));
         self.view = FreqView::for_band(band);
-        self.grid = grid_for(band);
-        self.clear_traces();
-        self.waterfall.reset(self.grid);
+        let r = self.cfg.range_for(band);
+        self.apply_range(r);
+        self.zoom_to_range();
         if self.src.running() {
             self.start_source();
         }
     }
 
+    /// Raster und Wasserfall auf den Sweep-Bereich legen (Auflösung folgt dem Bereich)
+    fn apply_range(&mut self, r: (f64, f64)) {
+        self.grid = Grid::from_range(r);
+        self.clear_traces();
+        self.waterfall.reset(self.grid);
+    }
+
+    /// Sweep-Bereich ändern; mit `delay` erst nach einer kurzen Pause neu starten (Schieberegler).
+    fn set_sweep_range(&mut self, lo: f64, hi: f64, delay: bool) {
+        let r = self.band.clamp_range(lo, hi);
+        if r == self.cfg.range_for(self.band) {
+            return;
+        }
+        self.cfg.set_range(self.band, r);
+        self.apply_range(r);
+        if delay {
+            self.restart_at = Some(self.now() + 0.4);
+        } else if self.src.running() {
+            self.start_source();
+        }
+    }
+
+    /// Ansicht auf den Sweep-Bereich (mit etwas Rand) bzw. das ganze Band
+    fn zoom_to_range(&mut self) {
+        let (lo, hi) = self.cfg.range_for(self.band);
+        let (f0, f1) = self.band.range_mhz();
+        let m = ((hi - lo) * 0.05).max(2.0);
+        self.view.lo = (lo - m).max(f0);
+        self.view.hi = (hi + m).min(f1);
+    }
+
     fn start_source(&mut self) {
-        let (lo, hi) = self.band.range_mhz();
+        let (lo, hi) = self.cfg.range_for(self.band);
         let now = self.now();
         self.restart_at = None;
         self.src.start(lo, hi, now);
@@ -318,6 +355,9 @@ impl WdApp {
             egui::CollapsingHeader::new("Quelle")
                 .default_open(true)
                 .show(ui, |ui| self.source_section(ui));
+            egui::CollapsingHeader::new("Sweep-Bereich")
+                .default_open(true)
+                .show(ui, |ui| self.range_section(ui));
             egui::CollapsingHeader::new("Darstellung")
                 .default_open(true)
                 .show(ui, |ui| self.display_section(ui));
@@ -597,6 +637,96 @@ impl WdApp {
         }
     }
 
+    fn range_section(&mut self, ui: &mut egui::Ui) {
+        let band = self.band;
+        let (f0, f1) = band.range_mhz();
+        let (mut lo, mut hi) = self.cfg.range_for(band);
+        let (lo0, hi0) = (lo, hi);
+        let mut step: Option<(bool, i32)> = None;
+        let mut preset = false;
+        grid(ui, "bereich", |ui| {
+            for (upper, name) in [(false, "Min"), (true, "Max")] {
+                ui.label(name);
+                ui.horizontal(|ui| {
+                    let v = if upper { &mut hi } else { &mut lo };
+                    ui.add(egui::Slider::new(v, f0..=f1).step_by(1.0).suffix(" MHz"));
+                    let tip = if upper { "oberer Rand" } else { "unterer Rand" };
+                    if ui
+                        .small_button("<")
+                        .on_hover_text(format!("vorheriger Kanal ({tip})"))
+                        .clicked()
+                    {
+                        step = Some((upper, -1));
+                    }
+                    if ui
+                        .small_button(">")
+                        .on_hover_text(format!("nächster Kanal ({tip})"))
+                        .clicked()
+                    {
+                        step = Some((upper, 1));
+                    }
+                });
+                ui.end_row();
+            }
+        });
+        if let Some((upper, dir)) = step {
+            let cur = if upper { hi } else { lo };
+            if let Some(f) = band.step_edge(upper, cur, dir) {
+                // über den anderen Rand hinaus → diesen auf denselben Kanal mitnehmen
+                if upper {
+                    hi = f;
+                    if hi - lo < MIN_SPAN_MHZ {
+                        lo = (hi - 20.0).max(f0);
+                    }
+                } else {
+                    lo = f;
+                    if hi - lo < MIN_SPAN_MHZ {
+                        hi = (lo + 20.0).min(f1);
+                    }
+                }
+            }
+        } else if lo != lo0 && hi - lo < MIN_SPAN_MHZ {
+            hi = (lo + MIN_SPAN_MHZ).min(f1); // Schieberegler schiebt den anderen Rand mit
+        } else if hi != hi0 && hi - lo < MIN_SPAN_MHZ {
+            lo = (hi - MIN_SPAN_MHZ).max(f0);
+        }
+        let chans: Vec<u32> = band
+            .channels()
+            .into_iter()
+            .filter(|&c| {
+                let f = band.channel_freq(c);
+                f - 10.0 >= lo - 0.5 && f + 10.0 <= hi + 0.5
+            })
+            .collect();
+        let kanal = match (chans.first(), chans.last()) {
+            (Some(a), Some(b)) if a == b => format!(", Kanal {a}"),
+            (Some(a), Some(b)) => format!(", Kanäle {a}–{b}"),
+            _ => String::new(),
+        };
+        ui.weak(format!("Breite {:.0} MHz{kanal}", hi - lo));
+        ui.horizontal(|ui| {
+            if ui.button("Ganzes Band").clicked() {
+                (lo, hi) = (f0, f1);
+                preset = true;
+            }
+            if ui
+                .button("Sichtbereich")
+                .on_hover_text("Aktuellen Zoom übernehmen")
+                .clicked()
+            {
+                (lo, hi) = (self.view.lo.round(), self.view.hi.round());
+                preset = true;
+            }
+        });
+        if (lo, hi) != (lo0, hi0) {
+            // Schieberegler: verzögert neu starten; Knöpfe sofort
+            self.set_sweep_range(lo, hi, step.is_none() && !preset);
+            if preset {
+                self.zoom_to_range();
+            }
+        }
+    }
+
     fn display_section(&mut self, ui: &mut egui::Ui) {
         let c = &mut self.cfg;
         grid(ui, "anzeige", |ui| {
@@ -717,6 +847,7 @@ impl WdApp {
         };
         self.spectrum
             .paint(&painter, rect, &self.view, &self.grid, traces);
+        shade_outside(&painter, rect, &self.view, &self.grid);
         if let Some(pos) = resp.hover_pos() {
             let f = self.view.f_of(pos.x, rect);
             let txt = spectrum::hover_text(self.band, f, Some(self.spectrum.db_of(pos.y, rect)));
@@ -917,11 +1048,6 @@ fn gain_mode_label(m: wd_core::e310::GainMode) -> &'static str {
     }
 }
 
-fn grid_for(band: Band) -> Grid {
-    let (lo, hi) = band.range_mhz();
-    Grid::new(lo, hi, Grid::DEFAULT_BINS)
-}
-
 /// Verbrauchte CPU-Zeit des Prozesses (alle Threads) in s
 #[cfg(unix)]
 fn cpu_seconds() -> Option<f64> {
@@ -937,4 +1063,25 @@ fn cpu_seconds() -> Option<f64> {
 #[cfg(not(unix))]
 fn cpu_seconds() -> Option<f64> {
     None
+}
+
+/// Bereiche außerhalb des Sweep-Bereichs abdunkeln (nur wenn er schmaler als das Band ist)
+fn shade_outside(painter: &egui::Painter, rect: egui::Rect, view: &FreqView, g: &Grid) {
+    let shade = Color32::from_black_alpha(140);
+    let xl = view.x_of(g.lo_mhz, rect).clamp(rect.left(), rect.right());
+    let xr = view.x_of(g.hi_mhz, rect).clamp(rect.left(), rect.right());
+    if xl > rect.left() {
+        painter.rect_filled(
+            egui::Rect::from_x_y_ranges(rect.left()..=xl, rect.y_range()),
+            0.0,
+            shade,
+        );
+    }
+    if xr < rect.right() {
+        painter.rect_filled(
+            egui::Rect::from_x_y_ranges(xr..=rect.right(), rect.y_range()),
+            0.0,
+            shade,
+        );
+    }
 }
