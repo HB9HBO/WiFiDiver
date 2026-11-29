@@ -870,8 +870,13 @@ impl WdApp {
             ui.end_row();
             ui.label("Scan");
             let mut p = w.cfg.paused;
-            ui.checkbox(&mut p, "Pause")
-                .on_hover_text("Scan anhalten, die Netze bleiben sichtbar");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut p, "Pause")
+                    .on_hover_text("Scan anhalten, die Netze bleiben sichtbar");
+                if w.scan_held_by_monitor() {
+                    ui.weak("(angehalten: Monitormodus läuft)");
+                }
+            });
             if p != w.cfg.paused {
                 w.set_paused(p);
             }

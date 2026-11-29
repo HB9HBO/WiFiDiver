@@ -196,17 +196,28 @@ impl Wifi {
                 self.scanner = Some(wd_wifi::WifiScanner::start(
                     &self.cfg.iface,
                     self.cfg.interval_s,
-                    self.cfg.paused,
+                    self.cfg.paused || self.paused_by_monitor,
                 ));
             }
         }
     }
 
+    /// Scan wegen des Monitormodus angehalten (System-Scan als Quelle)
+    pub fn scan_held_by_monitor(&self) -> bool {
+        self.paused_by_monitor && !self.is_demo() && !self.is_monitor()
+    }
+
+    /// Pause durch den Benutzer (wird gespeichert)
     pub fn set_paused(&mut self, p: bool) {
         self.cfg.paused = p;
+        self.apply_pause();
+    }
+
+    /// Scanner anhalten, wenn der Benutzer pausiert hat oder der Monitormodus läuft
+    fn apply_pause(&self) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(s) = &self.scanner {
-            s.set_paused(p);
+            s.set_paused(self.cfg.paused || self.paused_by_monitor);
         }
     }
 
@@ -246,14 +257,12 @@ impl Wifi {
                 mon_changed = true;
             }
         }
-        // normalen Scan anhalten, solange der Monitormodus läuft (Adapter ist belegt)
+        // normalen Scan anhalten, solange der Monitormodus läuft (Adapter ist belegt);
+        // ändert die gespeicherte Pause-Einstellung des Benutzers nicht
         let mon_running = self.mon.running();
-        if mon_running && !self.cfg.paused && !self.is_monitor() && !self.is_demo() {
-            self.set_paused(true);
-            self.paused_by_monitor = true;
-        } else if !mon_running && self.paused_by_monitor {
-            self.paused_by_monitor = false;
-            self.set_paused(false);
+        if mon_running != self.paused_by_monitor {
+            self.paused_by_monitor = mon_running;
+            self.apply_pause();
         }
         if self.is_monitor() {
             return mon_changed;
