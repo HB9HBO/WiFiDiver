@@ -1,12 +1,12 @@
 # WifiDiver in Rust (in Arbeit)
 
 Neubau nach `anforderungen-wifidiver-neu.md`. Stand: **M1** – Spektrum und Wasserfall
-aus Demo-Daten oder vom E310 über das Netz; nativ und (nur Demo) im Browser.
+aus Demo-Daten, HackRF One, USRP (UHD) oder vom E310 über das Netz; nativ und (nur Demo) im Browser.
 
 | Crate | Inhalt |
 |---|---|
-| `wd-core` | Datenmodell (Sweep, Anzeigeraster, Bänder), Demo-SDR, Protokoll von `e310d`; ohne Oberfläche, läuft auch als WebAssembly |
-| `wd-sdr` | SDR-Quellen mit Threads/Netzwerk (nur nativ): E310 über `e310d` (helper/e310) |
+| `wd-core` | Datenmodell (Sweep, Anzeigeraster, Bänder), Demo-SDR, Protokoll von `e310d`, Parser für `hackrf_sweep -B`, Abstimmplan und Welch-FFT für schrittweises Sweepen; ohne Oberfläche, läuft auch als WebAssembly |
+| `wd-sdr` | SDR-Quellen mit Threads/Netzwerk (nur nativ): E310 über `e310d` (helper/e310), HackRF über `hackrf_sweep`, USRP über libuhd (zur Laufzeit geladen) |
 | `wd-gui` | Oberfläche mit egui: Spektrum (Live gefüllt, Mittelwert, Peak-Hold), Frequenzachse mit Kanälen, Wasserfall als Ringpuffer-Textur, Zoom/Pan synchron |
 
 Voraussetzung: Rust ab 1.95 (über rustup; das Debian-Paket ist zu alt).
@@ -23,7 +23,7 @@ macOS `~/Library/Application Support/wifidiver`, im Browser im localStorage. Opt
 Kommandozeile haben Vorrang; `--reset` startet mit Standardwerten, Messläufe (`--seconds`) speichern nichts.
 
 Optionen: `--renderer glow|wgpu`, `--fps N`, `--rate SWEEPS/S` (Demo), `--band 2.4|5|6`,
-`--source demo|e310`, `--host ADRESSE` (E310, Standard 192.168.10.11).
+`--source demo|hackrf|uhd|e310`, `--host ADRESSE` (E310, Standard 192.168.10.11).
 
 E310: `e310d` muss auf dem Gerät laufen (siehe Haupt-README, *E310 über das Netz*). In der Oberfläche
 Seitenleiste *Einstellungen*: *E310 (Netz)* wählen, Adresse eintragen, *Start*. Alle Geräteparameter
@@ -33,6 +33,17 @@ nächsten Start. *Auto-Pegel* setzt die
 Wasserfallfarben und den Spektrumbereich (geschieht auch automatisch nach dem Start); eine neue
 Farbskala gilt auch für die schon gezeichneten Zeilen.
 Mausrad = Zoom, Ziehen = Verschieben, Doppelklick = ganzes Band.
+
+HackRF One: braucht das Programm `hackrf_sweep` (Paket `hackrf`). Bricht es ab (USB-Fehler) oder
+liefert es 3 s keine Daten, wird es neu gestartet. Geänderte Parameter starten es nach kurzer Pause neu.
+Etwa 80 Sweeps/s auf 2.4 GHz, 10 auf 5 GHz.
+
+USRP (B210 u.a.): libuhd wird erst beim Start geladen – WifiDiver lässt sich ohne UHD übersetzen und
+starten. Andere Bibliothek: `WIFIDIVER_LIBUHD=/pfad/libuhd.so`. `UHD_IMAGES_DIR` wird gesucht, falls
+nicht gesetzt (z.B. unter sudo). Das Gerät bleibt bis zum Beenden offen; das erste Öffnen lädt das
+FPGA. Gain, Antenne, Mittelungen, Einschwingzeit und Max. Sweeps/s wirken sofort, Rate/FFT/Bandbreite
+mit neuem Abstimmplan. B210 an USB 3 mit 56 MS/s: ~86 Sweeps/s auf 2.4 GHz, 2.7 auf 5 GHz;
+Standard ist auf 25/s begrenzt (ungebremst etwa dreimal so viel CPU).
 
 Messlauf: `--seconds 15` gibt Bildrate, Zeit pro Bild und CPU-Last des Prozesses aus und beendet sich;
 mit `--screenshot bild.ppm` zusätzlich ein Bildschirmfoto.

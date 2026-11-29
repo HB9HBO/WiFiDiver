@@ -5,6 +5,9 @@ fn main() -> eframe::Result {
     use wd_core::Band;
     use wd_gui::{AppOptions, WdApp, source::SourceKind};
 
+    // SAFETY: noch keine weiteren Threads (UHD_IMAGES_DIR setzen, z.B. unter sudo)
+    unsafe { wd_sdr::uhd::prepare_env() };
+
     let mut opts = AppOptions::default();
     let mut renderer = eframe::Renderer::Glow;
     let mut args = std::env::args().skip(1);
@@ -28,12 +31,7 @@ fn main() -> eframe::Result {
                 opts.no_save = true;
             }
             "--screenshot" => opts.screenshot = Some(val()),
-            "--source" => {
-                opts.source = Some(match val().to_lowercase().as_str() {
-                    "e310" => SourceKind::E310,
-                    _ => SourceKind::Demo,
-                })
-            }
+            "--source" => opts.source = Some(SourceKind::from_key(&val())),
             "--host" => opts.host = Some(val()),
             "--band" => {
                 opts.band = Some(match val().as_str() {
@@ -44,7 +42,7 @@ fn main() -> eframe::Result {
             }
             "-h" | "--help" => {
                 println!(
-                    "wifidiver [--renderer glow|wgpu] [--fps N] [--rate SWEEPS/S] [--band 2.4|5|6] [--source demo|e310] [--host ADRESSE] [--reset] [--seconds N [--screenshot DATEI.ppm]]\n\
+                    "wifidiver [--renderer glow|wgpu] [--fps N] [--rate SWEEPS/S] [--band 2.4|5|6] [--source demo|hackrf|uhd|e310] [--host ADRESSE] [--reset] [--seconds N [--screenshot DATEI.ppm]]\n\
                      Angegebene Optionen haben Vorrang vor den gespeicherten Einstellungen.\n\
                      --reset:   mit Standardwerten starten, nichts speichern\n\
                      --seconds: Messlauf, gibt Bildrate und CPU-Last aus und beendet sich (speichert nichts)"

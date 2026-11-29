@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use wd_core::{Band, e310::E310Settings};
+use wd_core::{Band, e310::E310Settings, hackrf::HackrfSettings, uhd::UhdSettings};
 
 /// Pegelbereiche einer Darstellung (je Band gespeichert)
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -28,7 +28,7 @@ impl Default for Levels {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// "demo" oder "e310"
+    /// "demo", "hackrf", "uhd" oder "e310"
     pub source: String,
     /// Quelle lief beim Beenden → beim nächsten Start wieder starten
     pub running: bool,
@@ -46,6 +46,8 @@ pub struct Settings {
     pub side_panel: bool,
     pub demo_rate: f32,
     pub e310: E310Settings,
+    pub hackrf: HackrfSettings,
+    pub uhd: UhdSettings,
 }
 
 impl Default for Settings {
@@ -65,6 +67,8 @@ impl Default for Settings {
             side_panel: true,
             demo_rate: 25.0,
             e310: E310Settings::default(),
+            hackrf: HackrfSettings::default(),
+            uhd: UhdSettings::default(),
         }
     }
 }

@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 use wd_core::Sweep;
 
 pub mod e310;
+pub mod hackrf;
+pub mod uhd;
 
 #[derive(Debug)]
 pub enum SdrEvent {

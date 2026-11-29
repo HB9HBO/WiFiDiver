@@ -6,8 +6,11 @@ pub mod band;
 pub mod demo;
 pub mod e310;
 pub mod grid;
+pub mod hackrf;
 pub mod rng;
+pub mod stepped;
 pub mod sweep;
+pub mod uhd;
 
 pub use band::Band;
 pub use grid::Grid;

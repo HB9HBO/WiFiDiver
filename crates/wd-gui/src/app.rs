@@ -73,6 +73,9 @@ pub struct WdApp {
     auto_level_in: Option<usize>,
     t0: Instant,
     next_row: f64,
+    /// Neustart der Quelle nach geänderten Einstellungen (verzögert, damit Schieberegler nicht
+    /// bei jedem Schritt neu starten)
+    restart_at: Option<f64>,
     stats: Stats,
 }
 
@@ -111,6 +114,8 @@ impl WdApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             src.e310.settings = cfg.e310.clone();
+            src.hackrf.settings = cfg.hackrf.clone();
+            src.uhd.settings = cfg.uhd.clone();
         }
         let mut spectrum = Spectrum::default();
         spectrum.fill = cfg.fill;
@@ -133,6 +138,7 @@ impl WdApp {
             auto_level_in: None,
             t0: Instant::now(),
             next_row: 0.0,
+            restart_at: None,
             stats: Stats::default(),
             cfg,
             opts,
@@ -199,6 +205,7 @@ impl WdApp {
     fn start_source(&mut self) {
         let (lo, hi) = self.band.range_mhz();
         let now = self.now();
+        self.restart_at = None;
         self.src.start(lo, hi, now);
         self.clear_traces();
         self.auto_level_in = self.cfg.auto_levels.then_some(AUTO_LEVEL_SWEEPS);
@@ -345,6 +352,10 @@ impl WdApp {
             }
             #[cfg(not(target_arch = "wasm32"))]
             SourceKind::E310 => self.e310_section(ui),
+            #[cfg(not(target_arch = "wasm32"))]
+            SourceKind::HackRf => self.hackrf_section(ui),
+            #[cfg(not(target_arch = "wasm32"))]
+            SourceKind::Uhd => self.uhd_section(ui),
         }
     }
 
@@ -443,6 +454,146 @@ impl WdApp {
         }
         if s != self.src.e310.settings {
             self.src.e310.apply(s); // geänderte Werte gehen sofort an das Gerät
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn hackrf_section(&mut self, ui: &mut egui::Ui) {
+        use wd_core::hackrf::HackrfSettings;
+
+        let mut s = self.src.hackrf.settings.clone();
+        grid(ui, "hackrf", |ui| {
+            ui.label("Seriennummer")
+                .on_hover_text("leer = erstes Gerät");
+            ui.add(egui::TextEdit::singleline(&mut s.serial).desired_width(140.0));
+            ui.end_row();
+            ui.label("Bin-Breite").on_hover_text(
+                "Feinere Bins kosten Sweeps/s; die Anzeige rastert ohnehin auf 1500 Punkte",
+            );
+            egui::ComboBox::from_id_salt("hackrf_bin")
+                .selected_text(format!("{} kHz", s.bin_width_hz / 1000))
+                .show_ui(ui, |ui| {
+                    for w in [20_000, 50_000, 100_000, 200_000, 500_000, 1_000_000] {
+                        ui.selectable_value(&mut s.bin_width_hz, w, format!("{} kHz", w / 1000));
+                    }
+                });
+            ui.end_row();
+            ui.label("LNA (ZF)");
+            ui.add(
+                egui::Slider::new(&mut s.lna_db, 0..=40)
+                    .step_by(8.0)
+                    .suffix(" dB"),
+            );
+            ui.end_row();
+            ui.label("VGA (Basisband)");
+            ui.add(
+                egui::Slider::new(&mut s.vga_db, 0..=62)
+                    .step_by(2.0)
+                    .suffix(" dB"),
+            );
+            ui.end_row();
+            ui.label("RF-Verstärker");
+            ui.checkbox(&mut s.amp, "+14 dB");
+            ui.end_row();
+            ui.label("Antennenspeisung")
+                .on_hover_text("Nur mit aktiven Antennen/LNAs einschalten");
+            ui.checkbox(&mut s.antenna_power, "an");
+            ui.end_row();
+        });
+        if ui.small_button("Standardwerte").clicked() {
+            s = HackrfSettings {
+                serial: s.serial.clone(),
+                ..Default::default()
+            };
+        }
+        ui.weak("Änderungen starten hackrf_sweep neu.");
+        if s != self.src.hackrf.settings {
+            self.src.hackrf.settings = s;
+            // hackrf_sweep hat keine Live-Steuerung → kurz warten, dann neu starten
+            self.restart_at = Some(self.now() + 0.6);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn uhd_section(&mut self, ui: &mut egui::Ui) {
+        use wd_core::uhd::UhdSettings;
+
+        let running = self.src.running();
+        let mut s = self.src.uhd.settings.clone();
+        grid(ui, "uhd", |ui| {
+            ui.label("Geräte-Args")
+                .on_hover_text("leer = erstes Gerät, z.B. type=b200 oder serial=…");
+            ui.add_enabled(
+                !running,
+                egui::TextEdit::singleline(&mut s.args).desired_width(140.0),
+            )
+            .on_disabled_hover_text("Zum Ändern stoppen");
+            ui.end_row();
+            ui.label("Abtastrate")
+                .on_hover_text("B210: bis 61.44 MS/s über USB 3, über USB 2 höchstens ~40");
+            ui.add(
+                egui::Slider::new(&mut s.rate_msps, 1.0..=61.44)
+                    .step_by(0.5)
+                    .suffix(" MS/s"),
+            );
+            ui.end_row();
+            ui.label("RX-Gain");
+            ui.add(
+                egui::Slider::new(&mut s.gain_db, 0.0..=76.0)
+                    .step_by(1.0)
+                    .suffix(" dB"),
+            );
+            ui.end_row();
+            ui.label("Antenne");
+            egui::ComboBox::from_id_salt("uhd_ant")
+                .selected_text(s.antenna.clone())
+                .show_ui(ui, |ui| {
+                    for a in ["RX2", "TX/RX"] {
+                        ui.selectable_value(&mut s.antenna, a.to_string(), a);
+                    }
+                });
+            ui.end_row();
+            ui.label("FFT-Größe");
+            egui::ComboBox::from_id_salt("uhd_fft")
+                .selected_text(s.fft_size.to_string())
+                .show_ui(ui, |ui| {
+                    for n in [256, 512, 1024, 2048, 4096] {
+                        ui.selectable_value(&mut s.fft_size, n, n.to_string());
+                    }
+                });
+            ui.end_row();
+            ui.label("Mittelungen");
+            ui.add(egui::Slider::new(&mut s.averages, 1..=512).logarithmic(true));
+            ui.end_row();
+            ui.label("Genutzte Bandbreite").on_hover_text(
+                "Anteil der Abtastrate pro Schritt; der Rest (Filterflanken) wird verworfen",
+            );
+            ui.add(
+                egui::Slider::new(&mut s.usable, 0.3..=0.95)
+                    .step_by(0.05)
+                    .suffix(" × Rate"),
+            );
+            ui.end_row();
+            ui.label("Einschwingzeit");
+            ui.add(
+                egui::Slider::new(&mut s.settle_ms, 0.0..=20.0)
+                    .step_by(0.1)
+                    .suffix(" ms"),
+            );
+            ui.end_row();
+            ui.label("Max. Sweeps/s")
+                .on_hover_text("0 = so schnell wie möglich (kostet ein Vielfaches an CPU)");
+            ui.add(egui::Slider::new(&mut s.max_rate, 0..=200));
+            ui.end_row();
+        });
+        if ui.small_button("Standardwerte").clicked() {
+            s = UhdSettings {
+                args: s.args.clone(),
+                ..Default::default()
+            };
+        }
+        if s != self.src.uhd.settings {
+            self.src.uhd.apply(s); // Gain usw. sofort, Rate/FFT mit neuem Abstimmplan
         }
     }
 
@@ -697,6 +848,8 @@ impl WdApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.cfg.e310 = self.src.e310.settings.clone();
+            self.cfg.hackrf = self.src.hackrf.settings.clone();
+            self.cfg.uhd = self.src.uhd.settings.clone();
         }
     }
 }
@@ -706,6 +859,12 @@ impl eframe::App for WdApp {
         let t_start = Instant::now();
         let ctx = ui.ctx().clone();
         let now = self.now();
+        if self.restart_at.is_some_and(|t| now >= t) {
+            if self.src.running() {
+                self.start_source();
+            }
+            self.restart_at = None;
+        }
         self.advance(&ctx, now);
 
         egui::Panel::top("werkzeuge").show(ui, |ui| self.toolbar(ui));
