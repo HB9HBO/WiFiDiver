@@ -1,0 +1,8 @@
+[package]
+name = "wd-core"
+description = "WifiDiver: Datenmodell und Quellen ohne Oberfläche"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

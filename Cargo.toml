@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/wd-core", "crates/wd-gui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/HB9HBO/WiFiDiver"
+
+[workspace.dependencies]
+wd-core = { path = "crates/wd-core" }
+eframe = { version = "0.37", default-features = false }
+egui = "0.37"
+web-time = "1"
+
+# Abhängigkeiten auch im Debug-Build optimieren (egui/wgpu sind sonst sehr langsam)
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"

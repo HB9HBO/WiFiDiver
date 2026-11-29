@@ -1,0 +1,8 @@
+//! WifiDiver-Oberfläche (egui). Derselbe Code läuft nativ und als WebAssembly im Browser.
+
+pub mod app;
+pub mod spectrum;
+pub mod view;
+pub mod waterfall;
+
+pub use app::{AppOptions, WdApp};

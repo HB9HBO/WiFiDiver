@@ -338,6 +338,11 @@ Kenntnisstand, keine Rechtsberatung:
 M1 beginnt mit einem kleinen egui-Prototyp (Wasserfall 1500 Punkte × 25 Zeilen/s, nativ und im
 Browser), um CPU-Last und Bildrate auf dem älteren Notebook zu bestätigen.
 
+Prototyp (2026-11-29, Ryzen 7 3700X, Demo 2.4 GHz, 25 Bilder/s, Wasserfall an): 0.26 ms pro Bild für die
+Oberfläche, ~2–3 % CPU für den ganzen Prozess (glow und wgpu gleich). Zum Vergleich die Python-Version
+mit Demo-Daten: ~14 % (dort mit AP-Tabelle und WLAN-Demo, nicht ganz vergleichbar). Im Browser (WebGL)
+läuft derselbe Code; WASM 3.9 MB, komprimiert 1.5 MB. Messung auf dem i7-7500U steht noch aus.
+
 ## 15. Entscheidungen
 
 | # | Frage | Entscheidung (2026-11-29) |

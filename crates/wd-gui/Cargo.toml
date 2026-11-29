@@ -1,0 +1,24 @@
+[package]
+name = "wd-gui"
+description = "WifiDiver: Oberfläche (egui), nativ und im Browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "wifidiver"
+path = "src/main.rs"
+
+[dependencies]
+wd-core.workspace = true
+web-time.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+eframe = { workspace = true, features = ["default_fonts", "glow", "wgpu", "wayland", "x11"] }
+libc = "0.2"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+eframe = { workspace = true, features = ["default_fonts", "glow"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElement"] }
