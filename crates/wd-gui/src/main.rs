@@ -33,6 +33,13 @@ fn main() -> eframe::Result {
             "--screenshot" => opts.screenshot = Some(val()),
             "--source" => opts.source = Some(SourceKind::from_key(&val())),
             "--host" => opts.host = Some(val()),
+            "--scale" => {
+                opts.scale = val()
+                    .trim_end_matches('%')
+                    .parse::<f32>()
+                    .ok()
+                    .map(|v| if v > 5.0 { v / 100.0 } else { v })
+            }
             "--wifi" => {
                 opts.wifi = Some(if val() == "demo" {
                     "demo".into()
@@ -58,7 +65,7 @@ fn main() -> eframe::Result {
             }
             "-h" | "--help" => {
                 println!(
-                    "wifidiver [--renderer glow|wgpu] [--fps N] [--rate SWEEPS/S] [--band 2.4|5|6] [--source demo|hackrf|uhd|e310] [--host ADRESSE] [--range MIN:MAX] [--wifi demo|system] [--reset] [--seconds N [--screenshot DATEI.ppm]]\n\
+                    "wifidiver [--renderer glow|wgpu] [--fps N] [--rate SWEEPS/S] [--band 2.4|5|6] [--source demo|hackrf|uhd|e310] [--host ADRESSE] [--range MIN:MAX] [--wifi demo|system] [--scale 1.25|125%] [--reset] [--seconds N [--screenshot DATEI.ppm]]\n\
                      Angegebene Optionen haben Vorrang vor den gespeicherten Einstellungen.\n\
                      --reset:   mit Standardwerten starten, nichts speichern\n\
                      --seconds: Messlauf, gibt Bildrate und CPU-Last aus und beendet sich (speichert nichts)"

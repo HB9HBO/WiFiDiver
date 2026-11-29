@@ -53,6 +53,8 @@ pub struct Settings {
     pub hackrf: HackrfSettings,
     pub uhd: UhdSettings,
     pub wifi: WifiSettings,
+    /// Skalierung der Oberfläche (1.0 = 100 %)
+    pub ui_scale: f32,
     /// Höhe der AP-Tabelle (Pixel)
     pub table_height: f32,
 }
@@ -79,6 +81,7 @@ impl Default for Settings {
             uhd: UhdSettings::default(),
             wifi: WifiSettings::default(),
             table_height: 230.0,
+            ui_scale: 1.0,
         }
     }
 }

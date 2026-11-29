@@ -24,7 +24,7 @@ macOS `~/Library/Application Support/wifidiver`, im Browser im localStorage. Opt
 Kommandozeile haben Vorrang; `--reset` startet mit Standardwerten, Messläufe (`--seconds`) speichern nichts.
 
 Optionen: `--renderer glow|wgpu`, `--fps N`, `--rate SWEEPS/S` (Demo), `--band 2.4|5|6`,
-`--source demo|hackrf|uhd|e310`, `--host ADRESSE` (E310, Standard 192.168.10.11), `--range MIN:MAX` (Sweep-Bereich in MHz für das Startband), `--wifi demo|system`.
+`--source demo|hackrf|uhd|e310`, `--host ADRESSE` (E310, Standard 192.168.10.11), `--range MIN:MAX` (Sweep-Bereich in MHz für das Startband), `--wifi demo|system`, `--scale 125` (Skalierung in %; auch Seitenleiste *Darstellung* oder Strg +/−/0).
 
 Sweep-Bereich (Seitenleiste): Min/Max per Schieberegler (Neustart nach kurzer Pause) oder mit `<`/`>`
 kanalweise auf den unteren/oberen Rand eines 20-MHz-Kanals; *Ganzes Band*, *Ausgew. AP*. Je Band gespeichert. Ansicht, Anzeigeraster (1500 Punkte) und Wasserfall folgen dem Bereich.

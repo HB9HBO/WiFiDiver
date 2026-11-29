@@ -28,6 +28,8 @@ pub struct AppOptions {
     pub sweep_rate: Option<f32>,
     pub source: Option<SourceKind>,
     pub host: Option<String>,
+    /// Skalierung der Oberfläche (1.0 = 100 %)
+    pub scale: Option<f32>,
     /// WLAN-Quelle: "demo" oder "system"
     pub wifi: Option<String>,
     /// Sweep-Bereich (MHz) für das Startband
@@ -99,6 +101,10 @@ impl WdApp {
         if let Some(b) = opts.band {
             cfg.band = b;
         }
+        if let Some(z) = opts.scale {
+            cfg.ui_scale = z;
+        }
+        cc.egui_ctx.set_zoom_factor(cfg.ui_scale.clamp(0.5, 3.0));
         if let Some(w) = &opts.wifi {
             cfg.wifi.source = w.clone();
         }
@@ -848,6 +854,27 @@ impl WdApp {
     fn display_section(&mut self, ui: &mut egui::Ui) {
         let c = &mut self.cfg;
         grid(ui, "anzeige", |ui| {
+            ui.label("Skalierung")
+                .on_hover_text("Grösse der ganzen Oberfläche; auch mit Strg + / Strg − / Strg 0");
+            let mut scale = c.ui_scale;
+            egui::ComboBox::from_id_salt("skalierung")
+                .selected_text(format!("{:.0} %", scale * 100.0))
+                .show_ui(ui, |ui| {
+                    for p in [80, 90, 100, 110, 125, 150, 175, 200, 250] {
+                        let v = p as f32 / 100.0;
+                        if ui
+                            .selectable_label((scale - v).abs() < 0.005, format!("{p} %"))
+                            .clicked()
+                        {
+                            scale = v;
+                        }
+                    }
+                });
+            if (scale - c.ui_scale).abs() > 1e-4 {
+                c.ui_scale = scale;
+                ui.ctx().set_zoom_factor(scale);
+            }
+            ui.end_row();
             ui.label("Bilder/s")
                 .on_hover_text("Weniger Bilder/s senken die CPU-Last fast linear");
             ui.horizontal(|ui| {
@@ -1129,6 +1156,8 @@ impl eframe::App for WdApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let t_start = Instant::now();
         let ctx = ui.ctx().clone();
+        // Skalierung: auch über Strg +/−/0 (egui) änderbar → mitspeichern
+        self.cfg.ui_scale = ctx.zoom_factor();
         let now = self.now();
         if self.restart_at.is_some_and(|t| now >= t) {
             if self.src.running() {
@@ -1139,6 +1168,14 @@ impl eframe::App for WdApp {
         self.advance(&ctx, now);
 
         egui::Panel::top("werkzeuge").show(ui, |ui| self.toolbar(ui));
+        // Seitenleiste vor den unteren Bereichen: reicht so bis ganz unten
+        if self.cfg.side_panel {
+            egui::Panel::right("einstellungen")
+                .resizable(true)
+                .default_size(320.0)
+                .size_range(240.0..=520.0)
+                .show(ui, |ui| self.side_panel(ui));
+        }
         self.wifi.poll(now);
         egui::Panel::bottom("status").show(ui, |ui| self.status(ui));
         let tp = egui::Panel::bottom("ap_tabelle")
@@ -1149,13 +1186,6 @@ impl eframe::App for WdApp {
         self.cfg.table_height = tp.response.rect.height();
         if let Some(a) = tp.inner {
             self.ap_action(a);
-        }
-        if self.cfg.side_panel {
-            egui::Panel::right("einstellungen")
-                .resizable(true)
-                .default_size(320.0)
-                .size_range(240.0..=520.0)
-                .show(ui, |ui| self.side_panel(ui));
         }
         egui::CentralPanel::default().show(ui, |ui| self.plots(ui));
 
