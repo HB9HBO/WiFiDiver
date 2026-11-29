@@ -71,7 +71,11 @@ Roaming (802.11k/v/r) und Auslastung, Hersteller-IEs; Rohdaten aufklappbar.
 Reiter *Signalverlauf*: Pegel je BSSID über 1–30 min (Fenster wählbar); Klick auf eine Kurve wählt den AP.
 *SSID-Liste*: eigene Netze (Namen oder Muster mit `*`/`?`), in der Tabelle mit Stern markiert;
 „Nur Liste“ / „Liste ausblenden“ schränkt Tabelle, Kanalgraph und Signalverlauf ein. Rechtsklick auf
-eine Zeile fügt die SSID hinzu oder entfernt sie. `--tab netze|verlauf|details` wählt den Reiter beim Start.
+eine Zeile fügt die SSID hinzu oder entfernt sie. Reiter *Verbindung*: aktuelle Verbindung dieses Geräts, jede Sekunde über nl80211 abgefragt (ohne
+besondere Rechte): Signal je Antenne, Rauschboden, SNR, Kanalbelegung, RX/TX-Rate mit MCS/Strömen/Breite,
+aktueller Verkehr, Wiederholungen, Roaming-Kandidaten mit gleicher SSID. In der Demo eine simulierte
+Verbindung. `cargo run --release -p wd-wifi --example scan` zeigt sie auch auf der Kommandozeile.
+`--tab netze|verlauf|details|verbindung` wählt den Reiter beim Start.
 
 Messlauf: `--seconds 15` gibt Bildrate, Zeit pro Bild und CPU-Last des Prozesses aus und beendet sich;
 mit `--screenshot bild.ppm` zusätzlich ein Bildschirmfoto.

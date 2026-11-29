@@ -7,6 +7,8 @@ use eframe::egui::{
 use egui_extras::{Column, TableBuilder};
 use serde::{Deserialize, Serialize};
 use wd_core::Band;
+use wd_core::wifi::details::Section;
+use wd_core::wifi::link::{self, ConnectionView};
 use wd_core::wifi::ssid_list::{self, SsidMode};
 use wd_core::wifi::{AccessPoint, Mac, demo::DemoWifi};
 
@@ -99,6 +101,7 @@ pub enum Tab {
     Networks,
     History,
     Details,
+    Connection,
 }
 
 /// Ereignis aus Tabelle oder Kanalgraph
@@ -119,6 +122,8 @@ pub struct Wifi {
     pub iface: String,
     pub scans: u64,
     pub history: History,
+    pub conn: ConnectionView,
+    next_demo_link: f64,
     ssid_dialog: bool,
     ssid_input: String,
     demo: DemoWifi,
@@ -141,6 +146,8 @@ impl Wifi {
             iface: String::new(),
             scans: 0,
             history: History::default(),
+            conn: ConnectionView::default(),
+            next_demo_link: 0.0,
             ssid_dialog: false,
             ssid_input: String::new(),
             demo: DemoWifi::default(),
@@ -162,6 +169,8 @@ impl Wifi {
     pub fn restart(&mut self) {
         self.aps.clear();
         self.history.clear();
+        self.conn.clear();
+        self.next_demo_link = 0.0;
         self.status.clear();
         self.error.clear();
         self.next_demo = 0.0;
@@ -207,6 +216,11 @@ impl Wifi {
     /// Neue Ergebnisse abholen; `true`, wenn sich die Liste geändert hat
     pub fn poll(&mut self, now: f64) -> bool {
         if self.is_demo() {
+            // Demo-Verbindung: jede Sekunde neue Zähler
+            if now >= self.next_demo_link {
+                self.next_demo_link = now + 1.0;
+                self.conn.push(link::demo_link(now));
+            }
             if self.cfg.paused || now < self.next_demo {
                 return false;
             }
@@ -233,6 +247,7 @@ impl Wifi {
                         changed = true;
                     }
                     WifiEvent::Status(s) => self.status = s,
+                    WifiEvent::Link(l) => self.conn.push(*l),
                     WifiEvent::Error(e) => {
                         self.error = e;
                         self.aps.clear();
@@ -337,8 +352,10 @@ impl Wifi {
             };
             ui.selectable_value(&mut self.tab, Tab::Details, strong(&dl))
                 .on_hover_text("AP in der Tabelle oder im Spektrum auswählen");
+            ui.selectable_value(&mut self.tab, Tab::Connection, strong("Verbindung"))
+                .on_hover_text("Aktuelle WLAN-Verbindung dieses Geräts");
             ui.separator();
-            if self.tab != Tab::Details {
+            if matches!(self.tab, Tab::Networks | Tab::History) {
                 self.filter_row(ui, band);
             }
         });
@@ -350,6 +367,10 @@ impl Wifi {
             Tab::History => self.history_ui(ui, band, now),
             Tab::Details => {
                 self.details_ui(ui);
+                None
+            }
+            Tab::Connection => {
+                self.connection_ui(ui);
                 None
             }
         }
@@ -515,56 +536,22 @@ impl Wifi {
         let sections = wd_core::wifi::details::ap_details(ap);
         let raw = wd_core::wifi::details::raw_text(&ap.ies);
         let title = format!("{}   ({})", ap.display_ssid(), ap.bssid);
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.heading(title);
-                ui.add_space(4.0);
-                // Abschnitte auf Spalten verteilen (nach Zeilenzahl ausgeglichen)
-                let ncol = if ui.available_width() > 900.0 {
-                    3
-                } else if ui.available_width() > 560.0 {
-                    2
-                } else {
-                    1
-                };
-                let mut cols: Vec<Vec<&wd_core::wifi::details::Section>> = vec![Vec::new(); ncol];
-                let mut load = vec![0usize; ncol];
-                for sec in &sections {
-                    let k = (0..ncol).min_by_key(|&k| load[k]).unwrap_or(0);
-                    load[k] += sec.rows.len() + 2;
-                    cols[k].push(sec);
-                }
-                ui.columns(ncol, |uis| {
-                    for (k, col) in cols.iter().enumerate() {
-                        let ui = &mut uis[k];
-                        for sec in col {
-                            egui::Frame::group(ui.style()).show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.strong(&sec.title);
-                                egui::Grid::new(("details", &sec.title))
-                                    .num_columns(2)
-                                    .spacing([12.0, 3.0])
-                                    .show(ui, |ui| {
-                                        for (k, v) in &sec.rows {
-                                            ui.weak(k);
-                                            ui.add(egui::Label::new(v).wrap().selectable(true));
-                                            ui.end_row();
-                                        }
-                                    });
-                            });
-                            ui.add_space(6.0);
-                        }
-                    }
-                });
-                if !raw.is_empty() {
-                    egui::CollapsingHeader::new("Rohdaten (Informationselemente)").show(ui, |ui| {
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(raw).monospace()).selectable(true),
-                        );
-                    });
-                }
+        sections_ui(ui, &title, &sections, &raw);
+    }
+
+    fn connection_ui(&mut self, ui: &mut egui::Ui) {
+        let (title, sections) = self.conn.sections(&self.aps);
+        if sections.is_empty() {
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(title).strong());
+            ui.weak(if self.is_demo() {
+                "Demo-Verbindung startet …"
+            } else {
+                "Die Verbindung wird jede Sekunde über nl80211 abgefragt (ohne besondere Rechte)."
             });
+            return;
+        }
+        sections_ui(ui, &title, &sections, "");
     }
 
     fn table_ui(&mut self, ui: &mut egui::Ui, band: Band) -> Option<ApAction> {
@@ -920,4 +907,55 @@ fn paint_star(painter: &Painter, c: Pos2, r: f32, col: Color32) {
         mesh.add_triangle(0, 1 + k, 1 + (k + 1) % 10);
     }
     painter.add(mesh);
+}
+
+/// Titel und Abschnitte in 1–3 Spalten (nach Zeilenzahl ausgeglichen), optional Rohdaten
+fn sections_ui(ui: &mut egui::Ui, title: &str, sections: &[Section], raw: &str) {
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.heading(title);
+            ui.add_space(4.0);
+            let ncol = if ui.available_width() > 900.0 {
+                3
+            } else if ui.available_width() > 560.0 {
+                2
+            } else {
+                1
+            };
+            let mut cols: Vec<Vec<&Section>> = vec![Vec::new(); ncol];
+            let mut load = vec![0usize; ncol];
+            for sec in sections {
+                let k = (0..ncol).min_by_key(|&k| load[k]).unwrap_or(0);
+                load[k] += sec.rows.len() + 2;
+                cols[k].push(sec);
+            }
+            ui.columns(ncol, |uis| {
+                for (k, col) in cols.iter().enumerate() {
+                    let ui = &mut uis[k];
+                    for sec in col {
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.strong(&sec.title);
+                            egui::Grid::new(("abschnitt", &sec.title))
+                                .num_columns(2)
+                                .spacing([12.0, 3.0])
+                                .show(ui, |ui| {
+                                    for (k, v) in &sec.rows {
+                                        ui.weak(k);
+                                        ui.add(egui::Label::new(v).wrap().selectable(true));
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                        ui.add_space(6.0);
+                    }
+                }
+            });
+            if !raw.is_empty() {
+                egui::CollapsingHeader::new("Rohdaten (Informationselemente)").show(ui, |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(raw).monospace()).selectable(true));
+                });
+            }
+        });
 }

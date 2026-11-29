@@ -8,6 +8,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use wd_core::wifi::AccessPoint;
+use wd_core::wifi::link::LinkInfo;
 
 use crate::oui::OuiDb;
 
@@ -20,6 +21,8 @@ pub enum WifiEvent {
     },
     /// Hinweis (z.B. „nur Kernel-Cache“); leer = alles normal
     Status(String),
+    /// Zustand der Verbindung (etwa jede Sekunde)
+    Link(Box<LinkInfo>),
     Error(String),
 }
 
@@ -110,41 +113,27 @@ struct Worker {
 }
 
 impl Worker {
-    /// Bis zum nächsten Scan warten; `false` = beenden
-    fn wait(&mut self, d: Duration) -> bool {
+    /// Höchstens `d` auf Befehle warten
+    fn wait(&mut self, d: Duration) -> Wake {
         let until = Instant::now() + d;
         loop {
             let rest = until.saturating_duration_since(Instant::now());
-            if rest.is_zero() && !self.paused {
-                return true;
-            }
-            match self.cmds.recv_timeout(if self.paused {
-                Duration::from_secs(3600)
-            } else {
-                rest
-            }) {
+            match self.cmds.recv_timeout(rest) {
                 Ok(Cmd::Interval(s)) => self.interval_s = s,
                 Ok(Cmd::Iface(n)) => {
                     self.iface = n;
-                    return true;
+                    return Wake::Scan;
                 }
                 Ok(Cmd::Paused(p)) => {
                     self.paused = p;
                     if !p {
-                        return true;
+                        return Wake::Scan;
                     }
                 }
-                Ok(Cmd::Now) => {
-                    if !self.paused {
-                        return true;
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => {
-                    if !self.paused {
-                        return true;
-                    }
-                }
-                Err(RecvTimeoutError::Disconnected) => return false,
+                Ok(Cmd::Now) if !self.paused => return Wake::Scan,
+                Ok(Cmd::Now) => {}
+                Err(RecvTimeoutError::Timeout) => return Wake::Timeout,
+                Err(RecvTimeoutError::Disconnected) => return Wake::Quit,
             }
         }
     }
@@ -156,7 +145,7 @@ impl Worker {
                 "WLAN-Scan auf dieser Plattform noch nicht umgesetzt".into(),
             ))
             .ok();
-        while self.wait(Duration::from_secs(3600)) {}
+        while !matches!(self.wait(Duration::from_secs(3600)), Wake::Quit) {}
     }
 
     #[cfg(target_os = "linux")]
@@ -167,13 +156,14 @@ impl Worker {
         let nm = nm_running();
         let mut nl: Option<Nl80211> = None;
         let mut last_status = None::<String>;
+        let t0 = Instant::now();
         loop {
             if nl.is_none() {
                 match Nl80211::open() {
                     Ok(n) => nl = Some(n),
                     Err(e) => {
                         self.tx.send(WifiEvent::Error(format!("nl80211: {e}"))).ok();
-                        if !self.wait(Duration::from_secs(5)) {
+                        if matches!(self.wait(Duration::from_secs(5)), Wake::Quit) {
                             return;
                         }
                         continue;
@@ -194,10 +184,11 @@ impl Worker {
                 })
                 .cloned();
             let mut status = String::new();
-            match chosen {
+            match chosen.clone().filter(|_| !self.paused) {
+                None if self.paused && chosen.is_some() => {}
                 None => {
                     let msg = if self.iface.is_empty() {
-                        "kein WLAN-Interface gefunden (zum Testen: WLAN → Quelle → Demo)"
+                        "kein WLAN-Interface gefunden (zum Testen: WLAN > Quelle > Demo)"
                             .to_string()
                     } else if ifs.iter().any(|i| i.name == self.iface) {
                         format!(
@@ -264,11 +255,65 @@ impl Worker {
                 self.tx.send(WifiEvent::Status(status.clone())).ok();
                 last_status = Some(status);
             }
-            let d = Duration::from_secs_f32(self.interval_s.clamp(1.0, 600.0));
-            if !self.wait(d) {
-                return;
+            // bis zum nächsten Scan: jede Sekunde die Verbindung abfragen
+            let next = Instant::now() + Duration::from_secs_f32(self.interval_s.clamp(1.0, 600.0));
+            loop {
+                if let (Some(i), Some(n)) = (&chosen, nl.as_mut()) {
+                    let link = query_link(n, i, t0);
+                    if self.tx.send(WifiEvent::Link(Box::new(link))).is_err() {
+                        return;
+                    }
+                }
+                let rest = next.saturating_duration_since(Instant::now());
+                if rest.is_zero() && !self.paused {
+                    break;
+                }
+                let step = if self.paused {
+                    Duration::from_secs(1)
+                } else {
+                    rest.min(Duration::from_secs(1))
+                };
+                match self.wait(step) {
+                    Wake::Quit => return,
+                    Wake::Scan => break,
+                    Wake::Timeout => {}
+                }
             }
         }
+    }
+}
+
+enum Wake {
+    Timeout,
+    Scan,
+    Quit,
+}
+
+/// Verbindung eines Interface abfragen (Fehler = als „nicht verbunden“ melden)
+#[cfg(target_os = "linux")]
+fn query_link(
+    n: &mut crate::nl80211::Nl80211,
+    i: &crate::nl80211::Interface,
+    t0: Instant,
+) -> LinkInfo {
+    let station = n.station(i.index).ok().flatten();
+    let survey = if station.is_some() {
+        n.survey(i.index).ok().flatten()
+    } else {
+        None
+    };
+    // SSID/Frequenz ändern sich beim Roaming: frisch lesen
+    let cur = n
+        .interfaces()
+        .ok()
+        .and_then(|v| v.into_iter().find(|x| x.index == i.index));
+    LinkInfo {
+        iface: i.name.clone(),
+        ssid: cur.as_ref().map_or(i.ssid.clone(), |c| c.ssid.clone()),
+        freq: cur.and_then(|c| c.freq),
+        station,
+        survey,
+        t: t0.elapsed().as_secs_f64(),
     }
 }
 

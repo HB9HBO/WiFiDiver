@@ -13,13 +13,13 @@ pub struct Section {
 }
 
 impl Section {
-    fn new(title: &str) -> Self {
+    pub fn new(title: &str) -> Self {
         Self {
             title: title.into(),
             rows: Vec::new(),
         }
     }
-    fn add(&mut self, k: &str, v: impl Into<String>) {
+    pub fn add(&mut self, k: &str, v: impl Into<String>) {
         self.rows.push((k.into(), v.into()));
     }
 }

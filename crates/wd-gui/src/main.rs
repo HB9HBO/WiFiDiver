@@ -67,7 +67,7 @@ fn main() -> eframe::Result {
             }
             "-h" | "--help" => {
                 println!(
-                    "wifidiver [--renderer glow|wgpu] [--fps N] [--rate SWEEPS/S] [--band 2.4|5|6] [--source demo|hackrf|uhd|e310] [--host ADRESSE] [--range MIN:MAX] [--wifi demo|system] [--scale 1.25|125%] [--details BSSID] [--tab netze|verlauf|details] [--reset] [--seconds N [--screenshot DATEI.ppm]]\n\
+                    "wifidiver [--renderer glow|wgpu] [--fps N] [--rate SWEEPS/S] [--band 2.4|5|6] [--source demo|hackrf|uhd|e310] [--host ADRESSE] [--range MIN:MAX] [--wifi demo|system] [--scale 1.25|125%] [--details BSSID] [--tab netze|verlauf|details|verbindung] [--reset] [--seconds N [--screenshot DATEI.ppm]]\n\
                      Angegebene Optionen haben Vorrang vor den gespeicherten Einstellungen.\n\
                      --reset:   mit Standardwerten starten, nichts speichern\n\
                      --seconds: Messlauf, gibt Bildrate und CPU-Last aus und beendet sich (speichert nichts)"

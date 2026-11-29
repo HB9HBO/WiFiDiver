@@ -187,6 +187,7 @@ impl WdApp {
             Some("netze") => app.wifi.tab = crate::wifi::Tab::Networks,
             Some("verlauf") => app.wifi.tab = crate::wifi::Tab::History,
             Some("details") => app.wifi.tab = crate::wifi::Tab::Details,
+            Some("verbindung") => app.wifi.tab = crate::wifi::Tab::Connection,
             _ => {}
         }
         app.apply_display();
