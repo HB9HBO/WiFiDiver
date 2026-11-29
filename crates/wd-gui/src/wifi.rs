@@ -7,7 +7,10 @@ use eframe::egui::{
 use egui_extras::{Column, TableBuilder};
 use serde::{Deserialize, Serialize};
 use wd_core::Band;
+use wd_core::wifi::ssid_list::{self, SsidMode};
 use wd_core::wifi::{AccessPoint, Mac, demo::DemoWifi};
+
+use crate::history::{self, History};
 
 use crate::spectrum::Spectrum;
 use crate::view::FreqView;
@@ -27,6 +30,11 @@ pub struct WifiSettings {
     pub ap_alpha: f32,
     pub sort: SortCol,
     pub sort_desc: bool,
+    /// Eigene SSID-Liste (Namen oder Muster mit * und ?)
+    pub ssid_list: Vec<String>,
+    pub ssid_mode: SsidMode,
+    /// Zeitfenster des Signalverlaufs in s
+    pub history_s: u32,
 }
 
 impl Default for WifiSettings {
@@ -45,6 +53,9 @@ impl Default for WifiSettings {
             ap_alpha: 1.0,
             sort: SortCol::Signal,
             sort_desc: true,
+            ssid_list: Vec::new(),
+            ssid_mode: SsidMode::All,
+            history_s: 120,
         }
     }
 }
@@ -86,6 +97,7 @@ const COLUMNS: [(SortCol, &str, f32); 13] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Networks,
+    History,
     Details,
 }
 
@@ -106,6 +118,9 @@ pub struct Wifi {
     /// Interface des letzten Scans
     pub iface: String,
     pub scans: u64,
+    pub history: History,
+    ssid_dialog: bool,
+    ssid_input: String,
     demo: DemoWifi,
     next_demo: f64,
     #[cfg(not(target_arch = "wasm32"))]
@@ -125,6 +140,9 @@ impl Wifi {
             error: String::new(),
             iface: String::new(),
             scans: 0,
+            history: History::default(),
+            ssid_dialog: false,
+            ssid_input: String::new(),
             demo: DemoWifi::default(),
             next_demo: 0.0,
             #[cfg(not(target_arch = "wasm32"))]
@@ -143,6 +161,7 @@ impl Wifi {
     /// Quelle (neu) starten, z.B. nach einem Wechsel
     pub fn restart(&mut self) {
         self.aps.clear();
+        self.history.clear();
         self.status.clear();
         self.error.clear();
         self.next_demo = 0.0;
@@ -193,6 +212,7 @@ impl Wifi {
             }
             self.next_demo = now + self.cfg.interval_s.max(1.0) as f64;
             self.aps = self.demo.scan();
+            self.history.add_scan(&self.aps, now);
             self.iface = "demo".into();
             self.scans += 1;
             self.status = "Demo-Daten".into();
@@ -205,6 +225,7 @@ impl Wifi {
             for e in sc.poll() {
                 match e {
                     WifiEvent::Aps { iface, aps } => {
+                        self.history.add_scan(&aps, now);
                         self.aps = aps;
                         self.iface = iface;
                         self.scans += 1;
@@ -228,8 +249,16 @@ impl Wifi {
         self.aps.iter().find(|a| a.bssid == m)
     }
 
+    /// Steht die SSID in der eigenen Liste?
+    pub fn marked(&self, ssid: &str) -> bool {
+        ssid_list::matches(&self.cfg.ssid_list, ssid)
+    }
+
     fn matches(&self, ap: &AccessPoint, band: Band) -> bool {
         if self.cfg.only_band && ap.band() != Some(band) {
+            return false;
+        }
+        if !ssid_list::accepts(&self.cfg.ssid_list, self.cfg.ssid_mode, &ap.ssid) {
             return false;
         }
         let f = self.cfg.filter.trim().to_lowercase();
@@ -291,40 +320,134 @@ impl Wifi {
     }
 
     /// Filterzeile und Tabelle
-    /// Unterer Bereich: Reiter „Netze“ (Tabelle) und „Details“
-    pub fn bottom_ui(&mut self, ui: &mut egui::Ui, band: Band) -> Option<ApAction> {
+    /// Unterer Bereich: Reiter „Netze“ (Tabelle), „Signalverlauf“ und „Details“
+    pub fn bottom_ui(&mut self, ui: &mut egui::Ui, band: Band, now: f64) -> Option<ApAction> {
         let sel_name = self
             .selected
             .and_then(|m| self.find(m))
             .map(|a| a.display_ssid().to_string());
-        ui.horizontal(|ui| {
-            ui.selectable_value(
-                &mut self.tab,
-                Tab::Networks,
-                egui::RichText::new("Netze").strong(),
-            );
+        // umbrechen statt überlaufen: sonst wird der ganze untere Bereich breiter als sichtbar
+        ui.horizontal_wrapped(|ui| {
+            let strong = |t: &str| egui::RichText::new(t).strong();
+            ui.selectable_value(&mut self.tab, Tab::Networks, strong("Netze"));
+            ui.selectable_value(&mut self.tab, Tab::History, strong("Signalverlauf"));
             let dl = match &sel_name {
                 Some(n) => format!("Details: {n}"),
                 None => "Details".into(),
             };
-            ui.selectable_value(
-                &mut self.tab,
-                Tab::Details,
-                egui::RichText::new(dl).strong(),
-            )
-            .on_hover_text("AP in der Tabelle oder im Spektrum auswählen");
+            ui.selectable_value(&mut self.tab, Tab::Details, strong(&dl))
+                .on_hover_text("AP in der Tabelle oder im Spektrum auswählen");
             ui.separator();
-            if self.tab == Tab::Networks {
+            if self.tab != Tab::Details {
                 self.filter_row(ui, band);
             }
         });
+        if self.ssid_dialog {
+            self.ssid_dialog_ui(ui.ctx());
+        }
         match self.tab {
             Tab::Networks => self.table_ui(ui, band),
+            Tab::History => self.history_ui(ui, band, now),
             Tab::Details => {
                 self.details_ui(ui);
                 None
             }
         }
+    }
+
+    fn history_ui(&mut self, ui: &mut egui::Ui, band: Band, now: f64) -> Option<ApAction> {
+        let names: std::collections::HashMap<Mac, String> = self
+            .aps
+            .iter()
+            .filter(|a| self.matches(a, band))
+            .map(|a| (a.bssid, a.display_ssid().to_string()))
+            .collect();
+        let click = self
+            .history
+            .ui(ui, now, self.cfg.history_s as f64, self.selected, |m| {
+                names.get(&m).cloned()
+            });
+        // Klick auf eine Kurve wählt den AP, Klick ins Leere hebt die Auswahl auf
+        click.map(ApAction::Select)
+    }
+
+    /// Dialog zum Bearbeiten der SSID-Liste
+    fn ssid_dialog_ui(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let mut current: Vec<String> = self
+            .aps
+            .iter()
+            .filter(|a| !a.ssid.is_empty())
+            .map(|a| a.ssid.clone())
+            .collect();
+        current.sort_by_key(|s| s.to_lowercase());
+        current.dedup();
+        let list = &mut self.cfg.ssid_list;
+        egui::Window::new("SSID-Liste")
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(380.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    "Eigene bzw. bekannte Netze. Über „Nur Liste“ oder „Liste ausblenden“ werden \
+                     Tabelle, Kanalgraph und Signalverlauf eingeschränkt. Muster mit * und ? sind \
+                     möglich, z.B. „FRITZ!Box*“.",
+                );
+                ui.add_space(6.0);
+                let mut remove = None;
+                egui::ScrollArea::vertical()
+                    .id_salt("ssid_liste")
+                    .max_height(180.0)
+                    .show(ui, |ui| {
+                        if list.is_empty() {
+                            ui.weak("(leer)");
+                        }
+                        for (k, e) in list.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                if ui.small_button("x").on_hover_text("Entfernen").clicked() {
+                                    remove = Some(k);
+                                }
+                                ui.label(e);
+                            });
+                        }
+                    });
+                if let Some(k) = remove {
+                    list.remove(k);
+                }
+                ui.horizontal(|ui| {
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut self.ssid_input)
+                            .hint_text("SSID oder Muster …")
+                            .desired_width(220.0),
+                    );
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if ui.button("Hinzufügen").clicked() || enter {
+                        let t = self.ssid_input.trim().to_string();
+                        if !t.is_empty() && !list.contains(&t) {
+                            list.push(t);
+                        }
+                        self.ssid_input.clear();
+                    }
+                });
+                egui::CollapsingHeader::new("Aus aktuellem Scan").show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("ssid_scan")
+                        .max_height(200.0)
+                        .show(ui, |ui| {
+                            for s in &current {
+                                let mut on = list.contains(s);
+                                if ui.checkbox(&mut on, s).changed() {
+                                    if on {
+                                        list.push(s.clone());
+                                    } else {
+                                        list.retain(|e| e != s);
+                                    }
+                                }
+                            }
+                        });
+                });
+            });
+        self.ssid_dialog = open;
     }
 
     fn filter_row(&mut self, ui: &mut egui::Ui, band: Band) {
@@ -343,6 +466,31 @@ impl Wifi {
                 self.cfg.filter.clear();
             }
             ui.checkbox(&mut self.cfg.only_band, "nur aktuelles Band");
+            egui::ComboBox::from_id_salt("ssid_modus")
+                .selected_text(self.cfg.ssid_mode.label())
+                .show_ui(ui, |ui| {
+                    for m in SsidMode::ALL {
+                        ui.selectable_value(&mut self.cfg.ssid_mode, m, m.label());
+                    }
+                })
+                .response
+                .on_hover_text("Anzeige mit der eigenen SSID-Liste einschränken");
+            if ui
+                .button(format!("SSID-Liste ({})", self.cfg.ssid_list.len()))
+                .on_hover_text("Eigene Netze markieren (★), Muster mit * und ?")
+                .clicked()
+            {
+                self.ssid_dialog = true;
+            }
+            if self.tab == Tab::History {
+                egui::ComboBox::from_id_salt("verlauf_fenster")
+                    .selected_text(fmt_window(self.cfg.history_s))
+                    .show_ui(ui, |ui| {
+                        for w in history::WINDOWS {
+                            ui.selectable_value(&mut self.cfg.history_s, w, fmt_window(w));
+                        }
+                    });
+            }
             let rows = self.rows(band).len();
             ui.weak(format!("{rows} von {} Netzen", self.aps.len()));
             if !self.error.is_empty() {
@@ -424,6 +572,8 @@ impl Wifi {
         let rows = self.rows(band);
         let selected = self.selected;
         let mut sort_click = None;
+        let mut list_op: Option<(String, bool)> = None;
+        let mut open_dialog = false;
         let row_h = 20.0;
         let mut tb = TableBuilder::new(ui)
             .id_salt("ap_tabelle")
@@ -465,6 +615,15 @@ impl Wifi {
                 row.col(|ui| {
                     let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
                     ui.painter().rect_filled(r, 2.0, col);
+                    if ssid_list::matches(&self.cfg.ssid_list, &ap.ssid) {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), Sense::hover());
+                        paint_star(
+                            ui.painter(),
+                            r.center(),
+                            6.0,
+                            Color32::from_rgb(240, 200, 60),
+                        );
+                    }
                     let t = egui::RichText::new(ap.display_ssid());
                     let t = if ap.ssid.is_empty() {
                         t.italics().weak()
@@ -519,6 +678,29 @@ impl Wifi {
                     ui.label(ap.last_seen_ms.map_or(String::new(), fmt_age));
                 });
                 let r = row.response();
+                let ssid = ap.ssid.clone();
+                r.context_menu(|ui| {
+                    if !ssid.is_empty() {
+                        if self.cfg.ssid_list.contains(&ssid) {
+                            if ui
+                                .button(format!("„{ssid}“ aus SSID-Liste entfernen"))
+                                .clicked()
+                            {
+                                list_op = Some((ssid.clone(), false));
+                            }
+                        } else if ssid_list::matches(&self.cfg.ssid_list, &ssid) {
+                            ui.weak("über ein Muster in der SSID-Liste");
+                        } else if ui
+                            .button(format!("„{ssid}“ zur SSID-Liste hinzufügen"))
+                            .clicked()
+                        {
+                            list_op = Some((ssid.clone(), true));
+                        }
+                    }
+                    if ui.button("SSID-Liste bearbeiten …").clicked() {
+                        open_dialog = true;
+                    }
+                });
                 if r.double_clicked() {
                     action = Some(ApAction::Zoom(ap.bssid));
                 } else if r.clicked() {
@@ -530,6 +712,14 @@ impl Wifi {
                 }
             });
         });
+        match list_op {
+            Some((s, true)) => self.cfg.ssid_list.push(s),
+            Some((s, false)) => self.cfg.ssid_list.retain(|e| *e != s),
+            None => {}
+        }
+        if open_dialog {
+            self.ssid_dialog = true;
+        }
         if let Some(c) = sort_click {
             if self.cfg.sort == c {
                 self.cfg.sort_desc = !self.cfg.sort_desc;
@@ -707,4 +897,27 @@ fn fmt_age(ms: u32) -> String {
     } else {
         format!("{:.0} s", ms as f32 / 1000.0)
     }
+}
+
+fn fmt_window(s: u32) -> String {
+    if s >= 120 {
+        format!("{} min", s / 60)
+    } else {
+        format!("{s} s")
+    }
+}
+
+/// Fünfzackiger Stern (Markierung der eigenen SSID-Liste)
+fn paint_star(painter: &Painter, c: Pos2, r: f32, col: Color32) {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(c, col);
+    for k in 0..10 {
+        let a = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::PI / 5.0;
+        let rr = if k % 2 == 0 { r } else { r * 0.42 };
+        mesh.colored_vertex(c + egui::vec2(a.cos(), a.sin()) * rr, col);
+    }
+    for k in 0..10u32 {
+        mesh.add_triangle(0, 1 + k, 1 + (k + 1) % 10);
+    }
+    painter.add(mesh);
 }

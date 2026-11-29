@@ -1,6 +1,7 @@
 //! WifiDiver-Oberfläche (egui). Derselbe Code läuft nativ und als WebAssembly im Browser.
 
 pub mod app;
+pub mod history;
 pub mod settings;
 pub mod source;
 pub mod spectrum;

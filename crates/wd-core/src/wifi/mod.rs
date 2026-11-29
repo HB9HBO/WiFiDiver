@@ -5,5 +5,6 @@ pub mod ap;
 pub mod demo;
 pub mod details;
 pub mod ies;
+pub mod ssid_list;
 
 pub use ap::{AccessPoint, Mac};

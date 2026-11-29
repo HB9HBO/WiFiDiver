@@ -68,6 +68,10 @@ Funk/PHY (räumliche Ströme, geschätzte max. Rate, Raten, Beamforming, TWT, BS
 (TPC, 802.11d-Grenzwerte, 6-GHz-Leistungsklasse), Sicherheit (Cipher, AKM, PMF, RSNX/H2E, WPS),
 Roaming (802.11k/v/r) und Auslastung, Hersteller-IEs; Rohdaten aufklappbar.
 `--details BSSID` wählt beim Start einen AP und zeigt seine Details.
+Reiter *Signalverlauf*: Pegel je BSSID über 1–30 min (Fenster wählbar); Klick auf eine Kurve wählt den AP.
+*SSID-Liste*: eigene Netze (Namen oder Muster mit `*`/`?`), in der Tabelle mit Stern markiert;
+„Nur Liste“ / „Liste ausblenden“ schränkt Tabelle, Kanalgraph und Signalverlauf ein. Rechtsklick auf
+eine Zeile fügt die SSID hinzu oder entfernt sie. `--tab netze|verlauf|details` wählt den Reiter beim Start.
 
 Messlauf: `--seconds 15` gibt Bildrate, Zeit pro Bild und CPU-Last des Prozesses aus und beendet sich;
 mit `--screenshot bild.ppm` zusätzlich ein Bildschirmfoto.
