@@ -8,7 +8,7 @@ aus Demo-Daten, HackRF One, USRP (UHD) oder vom E310 über das Netz; nativ und (
 | `wd-core` | Datenmodell (Sweep, Anzeigeraster, Bänder), Demo-SDR, Protokoll von `e310d`, Parser für `hackrf_sweep -B`, Abstimmplan und Welch-FFT für schrittweises Sweepen; ohne Oberfläche, läuft auch als WebAssembly |
 | `wd-sdr` | SDR-Quellen mit Threads/Netzwerk (nur nativ): E310 über `e310d` (helper/e310), HackRF über `hackrf_sweep`, USRP über libuhd (zur Laufzeit geladen) |
 | `wd-wifi` | WLAN-Scan (nur nativ): Linux über nl80211 direkt per Netlink (ohne `iw`), Herstellerliste (`ieee-data`) |
-| `wd-gui` | Oberfläche mit egui: Spektrum (Live gefüllt, Mittelwert, Peak-Hold), Frequenzachse mit Kanälen, Wasserfall als Ringpuffer-Textur, Zoom/Pan synchron |
+| `wd-gui` | Oberfläche mit egui: Spektrum (Live gefüllt, Mittelwert, Peak-Hold), Frequenzachse mit Kanälen, Wasserfall als Ringpuffer-Textur, Zoom per Mausmarkierung = Sweep-Bereich |
 
 Voraussetzung: Rust ab 1.95 (über rustup; das Debian-Paket ist zu alt).
 
@@ -27,9 +27,8 @@ Optionen: `--renderer glow|wgpu`, `--fps N`, `--rate SWEEPS/S` (Demo), `--band 2
 `--source demo|hackrf|uhd|e310`, `--host ADRESSE` (E310, Standard 192.168.10.11), `--range MIN:MAX` (Sweep-Bereich in MHz für das Startband), `--wifi demo|system`.
 
 Sweep-Bereich (Seitenleiste): Min/Max per Schieberegler (Neustart nach kurzer Pause) oder mit `<`/`>`
-kanalweise auf den unteren/oberen Rand eines 20-MHz-Kanals; *Ganzes Band*, *Sichtbereich* (aktueller
-Zoom). Je Band gespeichert. Das Anzeigeraster (1500 Punkte) und der Wasserfall folgen dem Bereich,
-ausserhalb wird das Spektrum abgedunkelt. Ein schmaler Bereich bringt mehr Sweeps/s (HackRF 2430–2470 MHz:
+kanalweise auf den unteren/oberen Rand eines 20-MHz-Kanals; *Ganzes Band*, *Ausgew. AP*. Je Band gespeichert. Ansicht, Anzeigeraster (1500 Punkte) und Wasserfall folgen dem Bereich.
+Ein schmaler Bereich bringt mehr Sweeps/s (HackRF 2430–2470 MHz:
 ~200/s statt ~80/s) und feinere Auflösung.
 
 E310: `e310d` muss auf dem Gerät laufen (siehe Haupt-README, *E310 über das Netz*). In der Oberfläche
@@ -39,7 +38,7 @@ gehen bei Änderung sofort an das Gerät – nur die geänderten Werte; Adresse,
 nächsten Start. *Auto-Pegel* setzt die
 Wasserfallfarben und den Spektrumbereich (geschieht auch automatisch nach dem Start); eine neue
 Farbskala gilt auch für die schon gezeichneten Zeilen.
-Ziehen = Bereich markieren und darauf zoomen, Mausrad = Zoom, waagrecht scrollen (Touchpad) = verschieben, Doppelklick = ganzes Band.
+Ziehen = Bereich markieren und darauf zoomen – das wird zugleich der Sweep-Bereich; Doppelklick oder *Ganzes Band* = ganzes Band. Die Ansicht entspricht immer dem Sweep-Bereich (kein Verschieben, kein Mausrad).
 
 HackRF One: braucht das Programm `hackrf_sweep` (Paket `hackrf`). Bricht es ab (USB-Fehler) oder
 liefert es 3 s keine Daten, wird es neu gestartet. Geänderte Parameter starten es nach kurzer Pause neu.

@@ -227,11 +227,12 @@ impl WdApp {
     fn set_sweep_range(&mut self, lo: f64, hi: f64, delay: bool) {
         let r = self.band.clamp_range(lo, hi);
         if r == self.cfg.range_for(self.band) {
+            self.zoom_to_range(); // Ansicht wieder auf den (unveränderten) Bereich
             return;
         }
         self.cfg.set_range(self.band, r);
         self.apply_range(r);
-        self.zoom_to_range(); // wie in der Python-Version: Ansicht folgt dem Bereich
+        self.zoom_to_range();
         if delay {
             self.restart_at = Some(self.now() + 0.4);
         } else if self.src.running() {
@@ -241,11 +242,10 @@ impl WdApp {
 
     /// Ansicht auf den Sweep-Bereich (mit etwas Rand) bzw. das ganze Band
     fn zoom_to_range(&mut self) {
+        // Ansicht = Sweep-Bereich (keine schwarzen Ränder, kein Verschieben)
         let (lo, hi) = self.cfg.range_for(self.band);
-        let (f0, f1) = self.band.range_mhz();
-        let m = ((hi - lo) * 0.05).max(2.0);
-        self.view.lo = (lo - m).max(f0 - FreqView::MARGIN);
-        self.view.hi = (hi + m).min(f1 + FreqView::MARGIN);
+        self.view.lo = lo;
+        self.view.hi = hi;
     }
 
     fn start_source(&mut self) {
@@ -737,14 +737,6 @@ impl WdApp {
                 (lo, hi) = r;
                 preset = true;
             }
-            if ui
-                .button("Sichtbereich")
-                .on_hover_text("Aktuellen Zoom übernehmen")
-                .clicked()
-            {
-                (lo, hi) = (self.view.lo.round(), self.view.hi.round());
-                preset = true;
-            }
         });
         if (lo, hi) != (lo0, hi0) {
             // Schieberegler: verzögert neu starten; Knöpfe sofort
@@ -964,7 +956,7 @@ impl WdApp {
         // Spektrum
         let (resp, painter) = ui.allocate_painter(vec2(avail.x, spec_h), Sense::click_and_drag());
         let rect = resp.rect;
-        self.view.interact(ui, &resp, rect);
+        let mut zoomed = self.view.interact(&resp, rect);
         self.spectrum.paint_grid(&painter, rect, &self.view);
         let traces = Traces {
             live: &self.live,
@@ -1006,7 +998,7 @@ impl WdApp {
         // Frequenzachse (gehört zu beiden Darstellungen)
         let (resp_ax, painter_ax) =
             ui.allocate_painter(vec2(avail.x, axis_h), Sense::click_and_drag());
-        self.view.interact(ui, &resp_ax, resp_ax.rect);
+        zoomed |= self.view.interact(&resp_ax, resp_ax.rect);
         spectrum::paint_freq_axis(&painter_ax, resp_ax.rect, &self.view, self.band);
         self.view.paint_drag(&painter_ax, resp_ax.rect);
 
@@ -1016,7 +1008,7 @@ impl WdApp {
             let (resp_w, painter_w) =
                 ui.allocate_painter(vec2(avail.x, h), Sense::click_and_drag());
             let rect = resp_w.rect;
-            self.view.interact(ui, &resp_w, rect);
+            zoomed |= self.view.interact(&resp_w, rect);
             self.waterfall.paint(&ctx, &painter_w, rect, &self.view);
             self.wifi
                 .paint_selection(&painter_w, rect, &self.view, self.band);
@@ -1038,6 +1030,11 @@ impl WdApp {
                     Color32::WHITE,
                 );
             }
+        }
+        if zoomed {
+            // Zoom = neuer Sweep-Bereich (Doppelklick: ganzes Band)
+            let (lo, hi) = (self.view.lo.round(), self.view.hi.round());
+            self.set_sweep_range(lo, hi, false);
         }
     }
 
