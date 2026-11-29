@@ -75,7 +75,15 @@ eine Zeile fügt die SSID hinzu oder entfernt sie. Reiter *Verbindung*: aktuelle
 besondere Rechte): Signal je Antenne, Rauschboden, SNR, Kanalbelegung, RX/TX-Rate mit MCS/Strömen/Breite,
 aktueller Verkehr, Wiederholungen, Roaming-Kandidaten mit gleicher SSID. In der Demo eine simulierte
 Verbindung. `cargo run --release -p wd-wifi --example scan` zeigt sie auch auf der Kommandozeile.
-`--tab netze|verlauf|details|verbindung` wählt den Reiter beim Start.
+Reiter *Monitor* (Linux): Monitormodus über das Hilfsprogramm `helper/wifidiver-monitor` (dasselbe wie
+in der Python-Version; einmalig `cd helper && make && sudo make install`). Kanäle reihum oder fest,
+Kanalauslastung, Clients (mit gesuchten Netzen), Netze (Beacons, PMF, Deauth-Zähler) und Ereignisse der
+Angriffserkennung (Deauth-/Disassoc-Fluten und Fälschungen, Beacon-Flut, Evil Twin, Karma) mit Ortung.
+Die Auswertung der Frames läuft unprivilegiert in `wd-core` (Radiotap, Statistik, Erkennung, mit Tests).
+WLAN-Quelle *Monitormodus* füllt Tabelle und Kanalgraph aus dem Monitor; der System-Scan pausiert,
+solange der Monitor läuft. Kommandozeile: `cargo run --release -p wd-wifi --example monitor -- IFACE 10`.
+`--tab netze|verlauf|details|verbindung|monitor` wählt den Reiter beim Start, `--monitor IFACE` startet
+den Monitormodus gleich.
 
 Messlauf: `--seconds 15` gibt Bildrate, Zeit pro Bild und CPU-Last des Prozesses aus und beendet sich;
 mit `--screenshot bild.ppm` zusätzlich ein Bildschirmfoto.

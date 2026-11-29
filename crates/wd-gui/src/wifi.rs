@@ -13,6 +13,7 @@ use wd_core::wifi::ssid_list::{self, SsidMode};
 use wd_core::wifi::{AccessPoint, Mac, demo::DemoWifi};
 
 use crate::history::{self, History};
+use crate::monitor_ui::{MonitorSettings, MonitorUi};
 
 use crate::spectrum::Spectrum;
 use crate::view::FreqView;
@@ -37,6 +38,7 @@ pub struct WifiSettings {
     pub ssid_mode: SsidMode,
     /// Zeitfenster des Signalverlaufs in s
     pub history_s: u32,
+    pub monitor: MonitorSettings,
 }
 
 impl Default for WifiSettings {
@@ -58,6 +60,7 @@ impl Default for WifiSettings {
             ssid_list: Vec::new(),
             ssid_mode: SsidMode::All,
             history_s: 120,
+            monitor: MonitorSettings::default(),
         }
     }
 }
@@ -102,6 +105,7 @@ pub enum Tab {
     History,
     Details,
     Connection,
+    Monitor,
 }
 
 /// Ereignis aus Tabelle oder Kanalgraph
@@ -123,6 +127,9 @@ pub struct Wifi {
     pub scans: u64,
     pub history: History,
     pub conn: ConnectionView,
+    pub mon: MonitorUi,
+    /// Scan wurde wegen des Monitormodus angehalten
+    paused_by_monitor: bool,
     next_demo_link: f64,
     ssid_dialog: bool,
     ssid_input: String,
@@ -147,6 +154,8 @@ impl Wifi {
             scans: 0,
             history: History::default(),
             conn: ConnectionView::default(),
+            mon: MonitorUi::default(),
+            paused_by_monitor: false,
             next_demo_link: 0.0,
             ssid_dialog: false,
             ssid_input: String::new(),
@@ -162,7 +171,12 @@ impl Wifi {
     }
 
     pub fn is_demo(&self) -> bool {
-        cfg!(target_arch = "wasm32") || self.cfg.source != "system"
+        cfg!(target_arch = "wasm32") || !matches!(self.cfg.source.as_str(), "system" | "monitor")
+    }
+
+    /// Tabelle aus dem Monitormodus füllen?
+    pub fn is_monitor(&self) -> bool {
+        !self.is_demo() && self.cfg.source == "monitor"
     }
 
     /// Quelle (neu) starten, z.B. nach einem Wechsel
@@ -178,7 +192,7 @@ impl Wifi {
         {
             self.scanner = None;
             self.ifaces = wd_wifi::interfaces();
-            if !self.is_demo() {
+            if !self.is_demo() && !self.is_monitor() {
                 self.scanner = Some(wd_wifi::WifiScanner::start(
                     &self.cfg.iface,
                     self.cfg.interval_s,
@@ -215,6 +229,35 @@ impl Wifi {
 
     /// Neue Ergebnisse abholen; `true`, wenn sich die Liste geändert hat
     pub fn poll(&mut self, now: f64) -> bool {
+        let mut mon_changed = false;
+        if let Some(samples) = self.mon.poll(now) {
+            self.history.add_samples(&samples);
+            if self.is_monitor()
+                && let Some(s) = &self.mon.snap
+            {
+                self.aps = s
+                    .bss
+                    .iter()
+                    .filter_map(|(_, b)| b.ap.clone().filter(|_| b.signal.is_some()))
+                    .collect();
+                self.iface = s.ready.as_ref().map_or(String::new(), |r| r.0.clone());
+                self.history.add_scan_missing(&self.aps, now);
+                self.status = format!("Monitormodus ({} Netze)", self.aps.len());
+                mon_changed = true;
+            }
+        }
+        // normalen Scan anhalten, solange der Monitormodus läuft (Adapter ist belegt)
+        let mon_running = self.mon.running();
+        if mon_running && !self.cfg.paused && !self.is_monitor() && !self.is_demo() {
+            self.set_paused(true);
+            self.paused_by_monitor = true;
+        } else if !mon_running && self.paused_by_monitor {
+            self.paused_by_monitor = false;
+            self.set_paused(false);
+        }
+        if self.is_monitor() {
+            return mon_changed;
+        }
         if self.is_demo() {
             // Demo-Verbindung: jede Sekunde neue Zähler
             if now >= self.next_demo_link {
@@ -354,6 +397,18 @@ impl Wifi {
                 .on_hover_text("AP in der Tabelle oder im Spektrum auswählen");
             ui.selectable_value(&mut self.tab, Tab::Connection, strong("Verbindung"))
                 .on_hover_text("Aktuelle WLAN-Verbindung dieses Geräts");
+            let alerts = self.mon.alerts();
+            let ml = if alerts > 0 {
+                egui::RichText::new(format!("Monitor ({alerts}!)"))
+                    .strong()
+                    .color(Color32::from_rgb(240, 100, 70))
+            } else if self.mon.running() {
+                egui::RichText::new("Monitor (läuft)").strong()
+            } else {
+                strong("Monitor")
+            };
+            ui.selectable_value(&mut self.tab, Tab::Monitor, ml)
+                .on_hover_text("Monitormodus: Kanalauslastung, Clients, Angriffserkennung");
             ui.separator();
             if matches!(self.tab, Tab::Networks | Tab::History) {
                 self.filter_row(ui, band);
@@ -371,6 +426,20 @@ impl Wifi {
             }
             Tab::Connection => {
                 self.connection_ui(ui);
+                None
+            }
+            Tab::Monitor => {
+                #[cfg(not(target_arch = "wasm32"))]
+                let ifaces: Vec<String> = self.ifaces.iter().map(|i| i.name.clone()).collect();
+                #[cfg(target_arch = "wasm32")]
+                let ifaces: Vec<String> = Vec::new();
+                let names: std::collections::HashMap<Mac, String> = self
+                    .aps
+                    .iter()
+                    .filter(|a| !a.ssid.is_empty())
+                    .map(|a| (a.bssid, a.ssid.clone()))
+                    .collect();
+                self.mon.ui(ui, &mut self.cfg.monitor, &ifaces, &names);
                 None
             }
         }

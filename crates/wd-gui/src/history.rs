@@ -41,6 +41,24 @@ impl History {
         });
     }
 
+    /// Zusätzliche Pegelwerte (z.B. aus Beacons im Monitormodus) für bekannte BSSIDs
+    pub fn add_samples(&mut self, samples: &[(f64, Mac, f32)]) {
+        for &(t, m, v) in samples {
+            if let Some(dq) = self.data.get_mut(&m) {
+                dq.push_back((t, v));
+            }
+        }
+    }
+
+    /// BSSIDs ohne Verlauf mit einem ersten Wert anlegen (Monitormodus liefert den Rest)
+    pub fn add_scan_missing(&mut self, aps: &[AccessPoint], now: f64) {
+        for ap in aps {
+            self.data
+                .entry(ap.bssid)
+                .or_insert_with(|| VecDeque::from([(now, ap.signal_dbm)]));
+        }
+    }
+
     pub fn clear(&mut self) {
         self.data.clear();
     }

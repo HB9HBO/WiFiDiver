@@ -38,6 +38,8 @@ pub struct AppOptions {
     pub details: Option<String>,
     /// Reiter im unteren Bereich beim Start: netze, verlauf, details
     pub tab: Option<String>,
+    /// Monitormodus auf diesem Interface gleich starten
+    pub monitor: Option<String>,
     /// WLAN-Quelle: "demo" oder "system"
     pub wifi: Option<String>,
     /// Sweep-Bereich (MHz) für das Startband
@@ -188,7 +190,14 @@ impl WdApp {
             Some("verlauf") => app.wifi.tab = crate::wifi::Tab::History,
             Some("details") => app.wifi.tab = crate::wifi::Tab::Details,
             Some("verbindung") => app.wifi.tab = crate::wifi::Tab::Connection,
+            Some("monitor") => app.wifi.tab = crate::wifi::Tab::Monitor,
             _ => {}
+        }
+        if let Some(i) = app.opts.monitor.clone() {
+            app.wifi.cfg.monitor.iface = i;
+            app.wifi.tab = crate::wifi::Tab::Monitor;
+            let cfg = app.wifi.cfg.monitor.clone();
+            app.wifi.mon.start(&cfg);
         }
         app.apply_display();
         app.apply_levels(app.cfg.levels_for(band));
@@ -795,10 +804,19 @@ impl WdApp {
             ui.label("Quelle");
             let mut src = w.cfg.source.clone();
             egui::ComboBox::from_id_salt("wlan_quelle")
-                .selected_text(if w.is_demo() { "Demo" } else { "System-Scan" })
+                .selected_text(if w.is_demo() {
+                    "Demo"
+                } else if w.is_monitor() {
+                    "Monitormodus"
+                } else {
+                    "System-Scan"
+                })
                 .show_ui(ui, |ui| {
                     #[cfg(not(target_arch = "wasm32"))]
                     ui.selectable_value(&mut src, "system".to_string(), "System-Scan");
+                    #[cfg(target_os = "linux")]
+                    ui.selectable_value(&mut src, "monitor".to_string(), "Monitormodus")
+                        .on_hover_text("Netze aus dem Monitormodus (Reiter Monitor starten)");
                     ui.selectable_value(&mut src, "demo".to_string(), "Demo");
                 });
             if src != w.cfg.source {
@@ -807,7 +825,7 @@ impl WdApp {
             }
             ui.end_row();
             #[cfg(not(target_arch = "wasm32"))]
-            if !w.is_demo() {
+            if !w.is_demo() && !w.is_monitor() {
                 ui.label("Interface");
                 let mut iface = w.cfg.iface.clone();
                 let shown = if iface.is_empty() {
