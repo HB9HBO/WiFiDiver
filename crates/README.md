@@ -8,6 +8,8 @@ Spektrum und Wasserfall aus Demo-Daten, nativ und im Browser.
 | `wd-core` | Datenmodell (Sweep, Anzeigeraster, Bänder), Demo-SDR; ohne Oberfläche, läuft auch als WebAssembly |
 | `wd-gui` | Oberfläche mit egui: Spektrum (Live gefüllt, Mittelwert, Peak-Hold), Frequenzachse mit Kanälen, Wasserfall als Ringpuffer-Textur, Zoom/Pan synchron |
 
+Voraussetzung: Rust ab 1.95 (über rustup; das Debian-Paket ist zu alt).
+
 ## Nativ
 
 ```

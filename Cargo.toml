@@ -5,6 +5,8 @@ members = ["crates/wd-core", "crates/wd-gui"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+# egui 0.37 braucht mindestens Rust 1.95 (Debian-Paket zu alt → rustup)
+rust-version = "1.95"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/HB9HBO/WiFiDiver"
 

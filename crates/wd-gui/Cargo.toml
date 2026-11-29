@@ -3,6 +3,7 @@ name = "wd-gui"
 description = "WifiDiver: Oberfläche (egui), nativ und im Browser"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [[bin]]
