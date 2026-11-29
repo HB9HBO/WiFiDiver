@@ -16,6 +16,9 @@ use crate::{
 
 /// Wasserfall: alle Sweeps eines 40-ms-Takts ergeben eine Zeile (höchstens 25 Zeilen/s)
 const ROW_INTERVAL: f64 = 0.040;
+/// Grenzen für den Höhenanteil des Spektrums
+const SPLIT_MIN: f32 = 0.12;
+const SPLIT_MAX: f32 = 0.88;
 const WF_ROWS_MIN: usize = 50;
 const WF_ROWS_MAX: usize = 2000;
 /// Auto-Pegel nach so vielen Sweeps nach dem Start
@@ -70,6 +73,8 @@ pub struct WdApp {
     view: FreqView,
     grid: Grid,
     src: Sources,
+    /// Pegel-Offset, mit dem Kurven und Wasserfall gerechnet sind
+    offset: f32,
     wifi: Wifi,
     sweeps: Vec<Sweep>,
     live: Vec<f32>,
@@ -148,6 +153,7 @@ impl WdApp {
             view: FreqView::for_band(band),
             grid,
             src,
+            offset: 0.0,
             wifi: Wifi::new(cfg.wifi.clone()),
             sweeps: Vec::new(),
             live: Vec::new(),
@@ -283,10 +289,11 @@ impl WdApp {
         self.src.poll(now, &mut sweeps);
         // Glättung des Live-Spektrums: exponentielles Mittel in dB (wie gqrx/Python-Version)
         let la = 1.0 / (1.0 + self.cfg.live_avg.clamp(0.0, 100.0) / 10.0);
+        let off = self.offset;
         for s in &sweeps {
             self.grid.resample_max(s, &mut self.tmp);
             for i in 0..self.grid.n {
-                let v = self.tmp[i];
+                let v = self.tmp[i] + off;
                 let l = self.live[i];
                 self.live[i] = if la >= 1.0 || l.is_nan() {
                     v
@@ -972,8 +979,43 @@ impl WdApp {
                 );
             });
             ui.end_row();
+            ui.label("Pegel-Offset").on_hover_text(
+                "Wird zu den SDR-Werten addiert, um sie grob auf dBm zu kalibrieren (gilt je Quelle)",
+            );
+            let key = self.src.kind.key();
+            let mut off = c.offset_for(key);
+            ui.horizontal(|ui| {
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut off)
+                            .range(-200.0..=200.0)
+                            .speed(0.5)
+                            .suffix(" dB"),
+                    )
+                    .changed()
+                {
+                    c.offsets.insert(key.into(), off);
+                }
+                if c.offsets.contains_key(key) && ui.small_button("Standard").clicked() {
+                    c.offsets.remove(key);
+                }
+            });
+            ui.end_row();
             ui.label("Wasserfall");
             ui.checkbox(&mut c.show_waterfall, "anzeigen");
+            ui.end_row();
+            ui.label("  Farbskala");
+            let cur = crate::waterfall::COLORMAPS
+                .iter()
+                .find(|(k, _)| *k == c.colormap)
+                .map_or("Klassisch", |(_, l)| l);
+            egui::ComboBox::from_id_salt("farbskala")
+                .selected_text(cur)
+                .show_ui(ui, |ui| {
+                    for (k, l) in crate::waterfall::COLORMAPS {
+                        ui.selectable_value(&mut c.colormap, k.to_string(), l);
+                    }
+                });
             ui.end_row();
             ui.label("  Zeilen").on_hover_text(
                 "Länge des Verlaufs; eine Zeile je 40 ms. Ändern leert den Wasserfall.",
@@ -1024,6 +1066,24 @@ impl WdApp {
         self.spectrum.avg_color = col(c.color_avg);
         self.waterfall
             .set_rows(c.wf_rows.clamp(WF_ROWS_MIN, WF_ROWS_MAX));
+        self.waterfall.set_colormap(&c.colormap);
+        // Offset geändert (oder andere Quelle): vorhandene Daten mitverschieben
+        let off = c.offset_for(self.src.kind.key());
+        let d = off - self.offset;
+        if d != 0.0 {
+            self.offset = off;
+            for v in [
+                &mut self.live,
+                &mut self.avg,
+                &mut self.peak,
+                &mut self.tick_max,
+            ] {
+                for x in v.iter_mut() {
+                    *x += d;
+                }
+            }
+            self.waterfall.shift(d);
+        }
     }
 
     fn status(&mut self, ui: &mut egui::Ui) {
@@ -1056,7 +1116,7 @@ impl WdApp {
         let axis_h = 30.0;
         let show_wf = self.cfg.show_waterfall;
         let spec_h = if show_wf {
-            (avail.y - axis_h) * 0.42
+            (avail.y - axis_h) * self.cfg.spec_frac.clamp(SPLIT_MIN, SPLIT_MAX)
         } else {
             avail.y - axis_h
         };
@@ -1109,6 +1169,35 @@ impl WdApp {
         zoomed |= self.view.interact(&resp_ax, resp_ax.rect);
         spectrum::paint_freq_axis(&painter_ax, resp_ax.rect, &self.view, self.band);
         self.view.paint_drag(&painter_ax, resp_ax.rect);
+        if show_wf {
+            // Trennlinie unter der Achse: ziehen ändert die Höhen von Spektrum und Wasserfall
+            let r = egui::Rect::from_min_size(
+                resp_ax.rect.left_bottom() - vec2(0.0, 6.0),
+                vec2(avail.x, 6.0),
+            );
+            let h = ui.interact(r, ui.scope_id().with("teiler"), Sense::click_and_drag());
+            let total = (avail.y - axis_h).max(1.0);
+            if h.dragged() {
+                self.cfg.spec_frac = (self.cfg.spec_frac.clamp(SPLIT_MIN, SPLIT_MAX)
+                    + h.drag_delta().y / total)
+                    .clamp(SPLIT_MIN, SPLIT_MAX);
+            }
+            if h.double_clicked() {
+                self.cfg.spec_frac = Settings::default().spec_frac;
+            }
+            let active = h.hovered() || h.dragged();
+            if active {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            }
+            painter_ax.hline(
+                resp_ax.rect.x_range(),
+                resp_ax.rect.bottom() - 0.5,
+                egui::Stroke::new(
+                    if active { 2.0 } else { 1.0 },
+                    Color32::from_gray(if active { 160 } else { 60 }),
+                ),
+            );
+        }
 
         // Wasserfall
         if show_wf {

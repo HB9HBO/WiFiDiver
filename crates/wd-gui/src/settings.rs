@@ -55,6 +55,12 @@ pub struct Settings {
     pub color_live: [u8; 3],
     pub color_peak: [u8; 3],
     pub color_avg: [u8; 3],
+    /// Farbskala des Wasserfalls (Schlüssel aus `waterfall::COLORMAPS`)
+    pub colormap: String,
+    /// Pegel-Offset je Quelle in dB (grobe Kalibrierung auf dBm)
+    pub offsets: BTreeMap<String, f32>,
+    /// Anteil des Spektrums an der Höhe von Spektrum + Wasserfall
+    pub spec_frac: f32,
     /// Zeilen im Wasserfall (Verlauf: Zeilen × 40 ms)
     pub wf_rows: usize,
     pub demo_rate: f32,
@@ -90,6 +96,9 @@ impl Default for Settings {
             color_peak: rgb(crate::spectrum::PEAK),
             color_avg: rgb(crate::spectrum::AVG),
             wf_rows: 512,
+            colormap: "classic".into(),
+            offsets: BTreeMap::new(),
+            spec_frac: 0.42,
             demo_rate: 25.0,
             e310: E310Settings::default(),
             hackrf: HackrfSettings::default(),
@@ -106,6 +115,15 @@ pub fn rgb(c: eframe::egui::Color32) -> [u8; 3] {
 }
 
 impl Settings {
+    /// Pegel-Offset einer Quelle; ohne Eintrag ein grober Standardwert (wie in der Python-Version)
+    pub fn offset_for(&self, source: &str) -> f32 {
+        self.offsets.get(source).copied().unwrap_or(match source {
+            "hackrf" => -30.0,
+            "uhd" => -20.0,
+            _ => 0.0,
+        })
+    }
+
     pub fn levels_for(&self, band: Band) -> Levels {
         self.levels.get(band.label()).copied().unwrap_or_default()
     }

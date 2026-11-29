@@ -26,6 +26,11 @@ Kommandozeile haben Vorrang; `--reset` startet mit Standardwerten, Messläufe (`
 Optionen: `--renderer glow|wgpu`, `--fps N`, `--rate SWEEPS/S` (Demo), `--band 2.4|5|6`,
 `--source demo|hackrf|uhd|e310`, `--host ADRESSE` (E310, Standard 192.168.10.11), `--range MIN:MAX` (Sweep-Bereich in MHz für das Startband), `--wifi demo|system`, `--scale 125` (Skalierung in %; auch Seitenleiste *Darstellung* oder Strg +/−/0).
 
+Darstellung: Farbe und Sichtbarkeit von Live, Peak-Hold und Mittelwert, Mittelung des Live-Spektrums,
+Pegel-Offset je Quelle (Standard HackRF −30 dB, UHD −20 dB), Farbskala des Wasserfalls (Klassisch,
+Inferno, Viridis, Magma, Plasma, Turbo, Graustufen), Wasserfall-Zeilen, Deckkraft der WLAN-Kanäle.
+Die Linie unter der Frequenzachse lässt sich ziehen (Höhe Spektrum/Wasserfall), Doppelklick setzt zurück.
+
 Sweep-Bereich (Seitenleiste): Min/Max per Schieberegler (Neustart nach kurzer Pause) oder mit `<`/`>`
 kanalweise auf den unteren/oberen Rand eines 20-MHz-Kanals; *Ganzes Band*, *Ausgew. AP*. Je Band gespeichert. Ansicht, Anzeigeraster (1500 Punkte) und Wasserfall folgen dem Bereich.
 Ein schmaler Bereich bringt mehr Sweeps/s (HackRF 2430–2470 MHz:
