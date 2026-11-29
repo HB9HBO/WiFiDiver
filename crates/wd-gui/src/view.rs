@@ -13,6 +13,8 @@ pub struct FreqView {
 impl FreqView {
     /// Kleinster Ausschnitt in MHz
     const MIN_SPAN: f64 = 2.0;
+    /// So weit darf über das Band hinaus herausgezoomt werden (MHz, wie in der Python-Version)
+    pub const MARGIN: f64 = 20.0;
 
     pub fn new(lo: f64, hi: f64) -> Self {
         Self {
@@ -47,7 +49,7 @@ impl FreqView {
 
     /// Um `factor` zoomen (< 1 = hinein), Frequenz `at` bleibt an ihrer Stelle.
     pub fn zoom(&mut self, factor: f64, at: f64) {
-        let full = self.full_hi - self.full_lo;
+        let full = self.full_hi - self.full_lo + 2.0 * Self::MARGIN;
         let span = (self.span() * factor).clamp(Self::MIN_SPAN, full);
         let rel = (at - self.lo) / self.span();
         self.lo = at - rel * span;
@@ -63,12 +65,13 @@ impl FreqView {
 
     fn clamp(&mut self) {
         let span = self.span();
-        if self.lo < self.full_lo {
-            self.lo = self.full_lo;
+        let (lo, hi) = (self.full_lo - Self::MARGIN, self.full_hi + Self::MARGIN);
+        if self.lo < lo {
+            self.lo = lo;
             self.hi = self.lo + span;
         }
-        if self.hi > self.full_hi {
-            self.hi = self.full_hi;
+        if self.hi > hi {
+            self.hi = hi;
             self.lo = self.hi - span;
         }
     }
@@ -115,9 +118,9 @@ mod tests {
         v.zoom(0.5, 2450.0);
         assert!((v.lo - 2425.0).abs() < 1e-9 && (v.hi - 2475.0).abs() < 1e-9);
         v.pan(-100.0);
-        assert_eq!(v.lo, 2400.0);
+        assert_eq!(v.lo, 2380.0);
         v.zoom(10.0, 2450.0);
-        assert_eq!((v.lo, v.hi), (2400.0, 2500.0));
+        assert_eq!((v.lo, v.hi), (2380.0, 2520.0));
     }
 
     #[test]

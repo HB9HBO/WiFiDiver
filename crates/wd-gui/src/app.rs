@@ -223,6 +223,7 @@ impl WdApp {
         }
         self.cfg.set_range(self.band, r);
         self.apply_range(r);
+        self.zoom_to_range(); // wie in der Python-Version: Ansicht folgt dem Bereich
         if delay {
             self.restart_at = Some(self.now() + 0.4);
         } else if self.src.running() {
@@ -235,8 +236,8 @@ impl WdApp {
         let (lo, hi) = self.cfg.range_for(self.band);
         let (f0, f1) = self.band.range_mhz();
         let m = ((hi - lo) * 0.05).max(2.0);
-        self.view.lo = (lo - m).max(f0);
-        self.view.hi = (hi + m).min(f1);
+        self.view.lo = (lo - m).max(f0 - FreqView::MARGIN);
+        self.view.hi = (hi + m).min(f1 + FreqView::MARGIN);
     }
 
     fn start_source(&mut self) {
@@ -721,9 +722,6 @@ impl WdApp {
         if (lo, hi) != (lo0, hi0) {
             // Schieberegler: verzögert neu starten; Knöpfe sofort
             self.set_sweep_range(lo, hi, step.is_none() && !preset);
-            if preset {
-                self.zoom_to_range();
-            }
         }
     }
 
