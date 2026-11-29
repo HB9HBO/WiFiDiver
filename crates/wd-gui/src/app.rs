@@ -1178,16 +1178,23 @@ impl eframe::App for WdApp {
         }
         self.wifi.poll(now);
         egui::Panel::bottom("status").show(ui, |ui| self.status(ui));
-        let tp = egui::Panel::bottom("ap_tabelle")
-            .resizable(true)
-            .default_size(self.cfg.table_height)
-            .size_range(80.0..=900.0)
-            .show(ui, |ui| self.wifi.table_ui(ui, self.band));
-        self.cfg.table_height = tp.response.rect.height();
-        if let Some(a) = tp.inner {
-            self.ap_action(a);
-        }
-        egui::CentralPanel::default().show(ui, |ui| self.plots(ui));
+
+        // Tabelle innerhalb des mittleren Bereichs: ihre Trennlinie reicht so nie in die
+        // Seitenleiste (bei Skalierung ≥ 125 % zeichnet egui sie sonst über die ganze Breite)
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| {
+                let tp = egui::Panel::bottom("ap_tabelle")
+                    .resizable(true)
+                    .default_size(self.cfg.table_height)
+                    .size_range(80.0..=900.0)
+                    .show(ui, |ui| self.wifi.table_ui(ui, self.band));
+                self.cfg.table_height = tp.response.rect.height();
+                if let Some(a) = tp.inner {
+                    self.ap_action(a);
+                }
+                egui::CentralPanel::default().show(ui, |ui| self.plots(ui));
+            });
 
         self.update_stats(&ctx, now, t_start.elapsed().as_secs_f64());
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(
