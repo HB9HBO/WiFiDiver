@@ -60,6 +60,8 @@ WLAN (M2, in Arbeit): Der Scan liest den Scan-Cache des Kernels über nl80211 �
 löst WifiDiver direkt aus, wenn es CAP_NET_ADMIN hat, sonst über das Hilfsprogramm
 (`wifidiver-monitor --scan IFACE`, hat die Capability; einmalig `cd helper && make && sudo make
 install`), sonst über NetworkManager (`nmcli dev wifi rescan`), sonst wird nur der Cache gelesen.
+Ein ausgeschaltetes Interface (z.B. nicht von NetworkManager verwaltet) schaltet das Hilfsprogramm
+für den Scan ein.
 Ein `setcap` auf die Programmdatei ist damit nicht nötig (und ginge bei jedem Bauen verloren). Die Beacon-Elemente werten wir selbst aus (SSID, Kanal,
 Breite 20–320 MHz, Sicherheit inkl. WPA3/OWE/802.11r, PMF, Generation, Auslastung, Clients).
 AP-Tabelle unten (sortierbar per Klick auf den Spaltenkopf, Textfilter, nur aktuelles Band),

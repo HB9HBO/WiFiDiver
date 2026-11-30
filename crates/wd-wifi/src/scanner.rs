@@ -249,7 +249,10 @@ impl Worker {
                     if let Some(n) = nl.as_mut() {
                         match n.trigger_scan(i.index) {
                             Trigger::Started | Trigger::Busy => {}
-                            Trigger::NotPermitted if helper.is_some() => {
+                            // ausgeschaltetes Interface: das Hilfsprogramm schaltet es ein
+                            Trigger::NotPermitted | Trigger::Failed(libc::ENETDOWN)
+                                if helper.is_some() =>
+                            {
                                 if let Err(e) = helper_scan(helper.as_deref().unwrap(), &i.name)
                                     && status.is_empty()
                                 {

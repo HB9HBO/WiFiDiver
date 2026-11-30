@@ -497,6 +497,15 @@ static int scan_only(const char *name)
         fprintf(stderr, "nl80211 nicht verfügbar: %s\n", strerror(-err));
         return SCAN_FAILED;
     }
+    /* Ausgeschaltetes Interface (z.B. nicht von NetworkManager verwaltet, nach dem Einstecken)
+     * einschalten: sonst lehnt der Kernel den Scan mit ENETDOWN ab. Es bleibt eingeschaltet. */
+    if (!is_up(name)) {
+        err = link_set(name, 1);
+        if (err) {
+            fprintf(stderr, "%s lässt sich nicht einschalten: %s\n", name, strerror(-err));
+            return SCAN_FAILED;
+        }
+    }
     struct nlbuf b;
     nl_start(&b, nl_family, NL80211_CMD_TRIGGER_SCAN, 0);
     nl_put_u32(&b, NL80211_ATTR_IFINDEX, idx);
