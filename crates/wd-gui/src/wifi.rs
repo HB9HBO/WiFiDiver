@@ -257,19 +257,20 @@ impl Wifi {
     }
 
     /// Interfaces zur Auswahl: (Name, steht im Monitormodus)
-    pub fn iface_list(&self) -> Vec<(String, bool)> {
+    /// (Name, im Monitormodus, verbunden)
+    pub fn iface_list(&self) -> Vec<(String, bool, bool)> {
         if self.is_server() {
             return self
                 .remote_ifaces
                 .iter()
-                .map(|i| (i.name.clone(), i.monitor))
+                .map(|i| (i.name.clone(), i.monitor, i.connected))
                 .collect();
         }
         #[cfg(not(target_arch = "wasm32"))]
         return self
             .ifaces
             .iter()
-            .map(|i| (i.name.clone(), i.monitor))
+            .map(|i| (i.name.clone(), i.monitor, i.connected))
             .collect();
         #[cfg(target_arch = "wasm32")]
         Vec::new()
@@ -618,7 +619,8 @@ impl Wifi {
                 None
             }
             Tab::Monitor => {
-                let ifaces: Vec<String> = self.iface_list().into_iter().map(|i| i.0).collect();
+                let ifaces: Vec<(String, bool)> =
+                    self.iface_list().into_iter().map(|i| (i.0, i.2)).collect();
                 let names: std::collections::HashMap<Mac, String> = self
                     .aps
                     .iter()

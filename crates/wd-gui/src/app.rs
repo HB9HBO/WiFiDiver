@@ -989,7 +989,7 @@ impl WdApp {
                     .selected_text(shown)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut iface, String::new(), "automatisch");
-                        for (name, monitor) in w.iface_list() {
+                        for (name, monitor, _) in w.iface_list() {
                             let label = if monitor {
                                 format!("{name} (Monitor)")
                             } else {

@@ -31,6 +31,9 @@ pub enum WifiEvent {
 pub struct IfaceInfo {
     pub name: String,
     pub monitor: bool,
+    /// mit einem Netz verbunden (Linux: operstate „up“); die Karte ist dann auf dessen Kanal
+    /// festgelegt, der Monitormodus kann nicht wechseln
+    pub connected: bool,
 }
 
 /// WLAN-Interfaces (Linux: über nl80211)
@@ -41,9 +44,18 @@ pub fn interfaces() -> Vec<IfaceInfo> {
             .and_then(|mut nl| nl.interfaces())
             .map(|v| {
                 v.into_iter()
-                    .map(|i| IfaceInfo {
-                        monitor: i.iftype == crate::nl80211::IFTYPE_MONITOR,
-                        name: i.name,
+                    .map(|i| {
+                        let monitor = i.iftype == crate::nl80211::IFTYPE_MONITOR;
+                        let up = std::fs::read_to_string(format!(
+                            "/sys/class/net/{}/operstate",
+                            i.name
+                        ))
+                        .is_ok_and(|s| s.trim() == "up");
+                        IfaceInfo {
+                            connected: up && !monitor,
+                            monitor,
+                            name: i.name,
+                        }
                     })
                     .collect()
             })

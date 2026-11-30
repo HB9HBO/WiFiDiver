@@ -75,6 +75,9 @@ pub struct RemoteIface {
     pub name: String,
     /// steht im Monitormodus
     pub monitor: bool,
+    /// mit einem Netz verbunden (Monitormodus kann den Kanal nicht wechseln)
+    #[serde(default)]
+    pub connected: bool,
     /// für den Monitormodus freigegebene Frequenzen (MHz)
     pub freqs: Vec<u32>,
 }

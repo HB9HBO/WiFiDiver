@@ -352,6 +352,7 @@ impl WifiSide {
                 freqs: Vec::new(),
                 name: i.name,
                 monitor: i.monitor,
+                connected: i.connected,
             })
             .collect();
     }

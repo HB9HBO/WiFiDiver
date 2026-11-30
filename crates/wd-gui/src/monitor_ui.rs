@@ -346,7 +346,8 @@ impl MonitorUi {
         &mut self,
         ui: &mut egui::Ui,
         cfg: &mut MonitorSettings,
-        ifaces: &[String],
+        // (Name, verbunden)
+        ifaces: &[(String, bool)],
         names: &HashMap<Mac, String>,
     ) {
         if cfg!(target_arch = "wasm32") && self.remote.is_none() {
@@ -361,10 +362,12 @@ impl MonitorUi {
         let before = cfg.clone();
         ui.horizontal_wrapped(|ui| {
             ui.label("Interface");
+            // noch keine Wahl: bevorzugt eine nicht verbundene Karte (eine verbundene ist auf den
+            // Kanal ihres Netzes festgelegt)
             if cfg.iface.is_empty()
-                && let Some(i) = ifaces.first()
+                && let Some(i) = ifaces.iter().find(|i| !i.1).or(ifaces.first())
             {
-                cfg.iface = i.clone();
+                cfg.iface = i.0.clone();
             }
             ui.add_enabled_ui(!running, |ui| {
                 egui::ComboBox::from_id_salt("mon_if")
@@ -374,8 +377,13 @@ impl MonitorUi {
                         &cfg.iface
                     })
                     .show_ui(ui, |ui| {
-                        for i in ifaces {
-                            ui.selectable_value(&mut cfg.iface, i.clone(), i);
+                        for (i, conn) in ifaces {
+                            let label = if *conn {
+                                format!("{i} (verbunden)")
+                            } else {
+                                i.clone()
+                            };
+                            ui.selectable_value(&mut cfg.iface, i.clone(), label);
                         }
                     })
                     .response
@@ -384,6 +392,14 @@ impl MonitorUi {
                          verwaltet werden (siehe README)",
                     );
             });
+            if !running && ifaces.iter().any(|(n, c)| *c && *n == cfg.iface) {
+                ui.colored_label(ui.visuals().warn_fg_color, "⚠ verbunden")
+                    .on_hover_text(
+                        "Diese Karte ist mit einem Netz verbunden und bleibt auf dessen Kanal – \
+                         der Monitormodus kann keine Kanäle wechseln. Einen anderen Adapter wählen \
+                         oder die Verbindung trennen.",
+                    );
+            }
             let freqs = self.freqs(cfg);
             for (k, b) in BANDS.iter().enumerate() {
                 let avail = self.allowed.is_empty()
