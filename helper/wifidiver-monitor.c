@@ -563,6 +563,26 @@ int main(int argc, char **argv)
         mon_was_up = 0;
     }
     err = is_up(mon_name) ? 0 : link_set(mon_name, 1);
+    if (err == -EBUSY && mode == M_CREATED) {
+        /* Viele Treiber (iwlwifi, mt7921) erlauben das Monitor-Interface nicht neben einem
+         * aktiven Interface derselben Karte. Ist es nicht verbunden (nur eingeschaltet, z.B. vom
+         * NetworkManager zum Scannen), für die Dauer des Monitormodus ausschalten. */
+        int fl = 0;
+        if (link_flags(orig_name, &fl) == 0 && (fl & IFF_UP) && !(fl & IFF_RUNNING)) {
+            if (link_set(orig_name, 0) == 0) {
+                orig_downed = 1;
+                msg("%s war aktiv (nicht verbunden) und blockierte den Monitormodus – für die "
+                    "Dauer des Monitormodus ausgeschaltet", orig_name);
+                err = link_set(mon_name, 1);
+            }
+        } else if ((fl & IFF_RUNNING)) {
+            cleanup();
+            return fail("%s ist mit einem Netz verbunden – der Treiber erlaubt den Monitormodus "
+                        "nicht gleichzeitig. Verbindung auf %s trennen (z.B. nmcli device "
+                        "disconnect %s) oder einen zweiten Adapter verwenden",
+                        orig_name, orig_name, orig_name);
+        }
+    }
     if (err) {
         cleanup();
         return fail("%s lässt sich nicht aktivieren: %s", mon_name, strerror(-err));
