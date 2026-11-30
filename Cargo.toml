@@ -15,7 +15,6 @@ wd-core = { path = "crates/wd-core", features = ["serde"] }
 wd-sdr = { path = "crates/wd-sdr" }
 wd-wifi = { path = "crates/wd-wifi" }
 eframe = { version = "0.37", default-features = false }
-egui = "0.37"
 web-time = "1"
 serde = { version = "1", features = ["derive"] }
 
