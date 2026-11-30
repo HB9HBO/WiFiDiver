@@ -409,6 +409,19 @@ static void tune(int idx)
             err = set_freq(mon_ifindex, f);
         }
     }
+    if (err == -EBUSY && mode == M_CREATED) {
+        static int told;
+        int fl = 0;
+        if (link_flags(orig_name, &fl) == 0 && (fl & IFF_RUNNING)) {
+            if (told++)
+                return; /* nur einmal melden, nicht bei jedem Kanal */
+            msg("Kanalwechsel nicht möglich: %s ist mit einem Netz verbunden und hält die Karte "
+                "auf dessen Kanal. Verbindung trennen (nmcli device disconnect %s) oder den "
+                "Adapter vom NetworkManager ausnehmen (nmcli device set %s managed no)",
+                orig_name, orig_name, orig_name);
+            return;
+        }
+    }
     if (err) {
         msg("Kanalwechsel auf %u MHz fehlgeschlagen: %s", f, strerror(-err));
         return;
