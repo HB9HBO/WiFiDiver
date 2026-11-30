@@ -91,6 +91,9 @@ pub fn show(
         .resizable(true)
         .sense(Sense::click())
         .auto_shrink([false, false])
+        // egui_extras nimmt sonst mindestens 200 px, auch wenn weniger sichtbar ist: die
+        // Tabelle ragt dann unter die Statusleiste und kurze Listen lassen sich nicht scrollen
+        .min_scrolled_height(0.0)
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
     for (k, &(_, w)) in cols.iter().enumerate() {
         tb = tb.column(if k + 1 == cols.len() {
@@ -151,4 +154,70 @@ pub fn show(
         }
     }
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Zeigt eine Tabelle in einem 800×300-Fenster, dreht das Mausrad und meldet, ob die erste
+    /// Zeile danach noch gezeichnet wird (= nicht gescrollt).
+    fn first_row_visible_after_wheel(last: &str) -> bool {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 300.0));
+        let cols = [("A", 135.0), ("B", 140.0), ("C", 220.0), ("D", 150.0)];
+        let mut found = true;
+        for frame in 0..12 {
+            let mut input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            input
+                .events
+                .push(egui::Event::PointerMoved(egui::pos2(300.0, 150.0)));
+            if frame >= 2 {
+                input.events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -200.0),
+                    modifiers: Default::default(),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                });
+            }
+            let out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let mut rows: Vec<Vec<Cell>> = (0..200)
+                        .map(|i| {
+                            vec![
+                                Cell::text(format!("ZEILE{i:03}")),
+                                Cell::text("x"),
+                                Cell::text("y"),
+                                Cell::text(last),
+                            ]
+                        })
+                        .collect();
+                    let mut sort = (0, false);
+                    show(ui, "t", &cols, &mut rows, &mut sort, |_| false);
+                });
+            });
+            found = out.shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "ZEILE000"),
+            );
+        }
+        found
+    }
+
+    #[test]
+    fn scrolls_with_short_last_column() {
+        assert!(!first_row_visible_after_wheel("kurz"));
+    }
+
+    #[test]
+    fn scrolls_with_long_last_column() {
+        let long = (0..40)
+            .map(|i| format!("Netz-{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert!(!first_row_visible_after_wheel(&long));
+    }
 }

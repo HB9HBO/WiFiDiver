@@ -973,3 +973,105 @@ fn key_of(c: &Cell) -> f64 {
         table::Key::Text(_) => f64::NAN,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wd_core::wifi::monitor::StaStat;
+
+    /// Client-Reiter in einem festen Rechteck (wie das untere Panel), Mausrad nach unten drehen
+    /// (oberste, unterste Zeile) nach dem Scrollen ganz sichtbar
+    fn rows_visible_after_wheel(sub: Sub, height: f32, clients: u16) -> (bool, bool) {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, height));
+        let mut m = MonitorUi {
+            sub,
+            remote: Some(RemoteMon {
+                running: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        // neuer Schnappschuss wie vom Monitor: mehr Clients, andere Werte
+        let snap = |n: u16| {
+            let sta = (0..clients)
+                .map(|i| {
+                    let [a, b] = i.to_be_bytes();
+                    (
+                        Mac([2, 0, 0, 0, a, b]),
+                        StaStat {
+                            signal: Some(-30.0 - i as f32 * 0.1),
+                            frames: 10 + n as u64,
+                            probes: ["a".to_string()].into(),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect();
+            Box::new(Snapshot {
+                sta,
+                t: 1.0 + n as f64,
+                ready: Some(("wdmon1".into(), "neu".into())),
+                frames: 1000 * n as u64,
+                beacons: 100,
+                ..Default::default()
+            })
+        };
+        m.snap = Some(snap(0));
+        let top = Mac([2, 0, 0, 0, 0, 0]).to_string();
+        let [a, b] = (clients - 1).to_be_bytes();
+        let last = Mac([2, 0, 0, 0, a, b]).to_string();
+        let mut cfg = MonitorSettings::default();
+        let mut seen = (true, false);
+        for frame in 0..12u16 {
+            let mut input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            input
+                .events
+                .push(egui::Event::PointerMoved(egui::pos2(400.0, height - 15.0)));
+            if frame >= 2 {
+                input.events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -200.0),
+                    modifiers: Default::default(),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                });
+            }
+            if frame % 3 == 0 {
+                m.snap = Some(snap(frame));
+            }
+            let out = ctx.run_ui(input, |ui| {
+                let rect = ui.available_rect_before_wrap();
+                let mut child =
+                    ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(*ui.layout()));
+                child.set_clip_rect(rect);
+                m.ui(&mut child, &mut cfg, &[], &HashMap::new());
+            });
+            // ganz sichtbar = Zeile (20 px) nicht beschnitten
+            let full = |mac: &str| {
+                out.shapes.iter().any(|s| {
+                    matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == mac)
+                        && s.clip_rect.height() >= 19.0
+                })
+            };
+            seen = (full(&top), full(&last));
+        }
+        seen
+    }
+
+    #[test]
+    fn clients_scroll() {
+        assert!(!rows_visible_after_wheel(Sub::Clients, 450.0, 300).0);
+    }
+
+    /// Wenig Platz unter den Bedienelementen (Notebook, 150 %): die Tabelle darf nicht über den
+    /// sichtbaren Bereich hinausragen (egui_extras nimmt sonst mindestens 200 px), sonst passen
+    /// die Zeilen scheinbar hinein und es lässt sich nicht scrollen
+    #[test]
+    fn clients_scroll_in_small_area() {
+        assert!(rows_visible_after_wheel(Sub::Clients, 180.0, 4).1);
+    }
+}

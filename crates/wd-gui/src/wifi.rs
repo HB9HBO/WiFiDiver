@@ -836,6 +836,9 @@ impl Wifi {
             .resizable(true)
             .sense(Sense::click())
             .auto_shrink([false, false])
+            // egui_extras nimmt sonst mindestens 200 px, auch wenn weniger sichtbar ist: die
+            // Tabelle ragt dann unter die Statusleiste und kurze Listen lassen sich nicht scrollen
+            .min_scrolled_height(0.0)
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
         for (k, &(_, _, w)) in COLUMNS.iter().enumerate() {
             tb = tb.column(if k + 1 == COLUMNS.len() {
