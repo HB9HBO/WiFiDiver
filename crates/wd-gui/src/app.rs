@@ -446,9 +446,6 @@ impl WdApp {
             if ui.button("Peak löschen").clicked() {
                 self.peak.fill(f32::NAN);
             }
-            if ui.button("Auto-Pegel").clicked() {
-                self.auto_levels();
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.toggle_value(&mut self.cfg.side_panel, "Einstellungen");
             });
@@ -1149,6 +1146,7 @@ impl WdApp {
                 ui,
                 egui::Slider::new(&mut iv, 1.0..=60.0)
                     .step_by(1.0)
+                    .fixed_decimals(0)
                     .suffix(" s"),
                 rail,
             );
@@ -1236,6 +1234,7 @@ impl WdApp {
     }
 
     fn spectrum_section(&mut self, ui: &mut egui::Ui) {
+        let mut auto = false;
         let c = &mut self.cfg;
         grid(ui, "spektrum", |ui| {
             ui.label("Live");
@@ -1287,17 +1286,29 @@ impl WdApp {
             let key = self.src.offset_key().to_string();
             let key = key.as_str();
             let mut off = c.offset_for(key);
-            if value_field(
-                ui,
-                egui::DragValue::new(&mut off)
-                    .range(-200.0..=200.0)
-                    .speed(0.5)
-                    .suffix(" dB"),
-            )
-            .changed()
-            {
-                c.offsets.insert(key.into(), off);
-            }
+            ui.horizontal(|ui| {
+                if value_field(
+                    ui,
+                    egui::DragValue::new(&mut off)
+                        .range(-200.0..=200.0)
+                        .speed(0.5)
+                        .suffix(" dB"),
+                )
+                .changed()
+                {
+                    c.offsets.insert(key.into(), off);
+                }
+                // Platzhalter wie das „…“ im Pegelbereich: „Auto“ steht unter dem oberen Wert
+                let h = ui.spacing().interact_size.y;
+                ui.add_sized([DOTS_W, h], egui::Label::new(""));
+                auto = ui
+                    .add_sized([VALUE_W, h], egui::Button::new("Auto"))
+                    .on_hover_text(
+                        "Auto-Pegel: Spektrum und Wasserfall auf Rauschboden und stärkste Signale \
+                         einstellen",
+                    )
+                    .clicked();
+            });
             ui.end_row();
             ui.label("Auto-Pegel").on_hover_text(
                 "Spektrum und Wasserfall auf Rauschboden und stärkste Signale einstellen",
@@ -1305,6 +1316,9 @@ impl WdApp {
             ui.checkbox(&mut c.auto_levels, "nach dem Start");
             ui.end_row();
         });
+        if auto {
+            self.auto_levels();
+        }
         if self.spectrum.hi_db < self.spectrum.lo_db + 10.0 {
             self.spectrum.hi_db = self.spectrum.lo_db + 10.0;
         }
