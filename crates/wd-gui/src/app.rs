@@ -157,6 +157,10 @@ impl WdApp {
         if let Some(t) = &opts.token {
             cfg.server_token = t.trim().to_string();
         }
+        // früher Häkchen „Füllung“: aus = 0 % (der Schieber beginnt jetzt bei 0)
+        if !cfg.fill {
+            cfg.fill_alpha = 0.0;
+        }
         // im Browser vom WifiDiver-Server geladen: mit ihm verbinden
         #[cfg(target_arch = "wasm32")]
         if let Some((addr, token)) = served_by_server() {
@@ -439,18 +443,6 @@ impl WdApp {
                 self.set_band(band);
             }
             ui.separator();
-            let label = if self.src.running() { "Stopp" } else { "Start" };
-            if ui
-                .button(label)
-                .on_hover_text(self.src.kind.label())
-                .clicked()
-            {
-                if self.src.running() {
-                    self.src.stop();
-                } else {
-                    self.start_source();
-                }
-            }
             if ui.button("Peak löschen").clicked() {
                 self.peak.fill(f32::NAN);
             }
@@ -464,27 +456,41 @@ impl WdApp {
     }
 
     fn side_panel(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            egui::CollapsingHeader::new("Quelle")
-                .default_open(true)
-                .show(ui, |ui| self.source_section(ui));
-            egui::CollapsingHeader::new("Sweep-Bereich")
-                .default_open(true)
-                .show(ui, |ui| self.range_section(ui));
-            egui::CollapsingHeader::new("WLAN")
-                .default_open(true)
-                .show(ui, |ui| self.wifi_section(ui));
-            egui::CollapsingHeader::new("Darstellung")
-                .default_open(true)
-                .show(ui, |ui| self.display_section(ui));
-            egui::CollapsingHeader::new("Signalerkennung")
-                .default_open(true)
-                .show(ui, |ui| self.detect_section(ui));
-            egui::CollapsingHeader::new(format!("Andere Funkdienste ({})", self.band.label()))
-                .id_salt("funkdienste")
-                .default_open(true)
-                .show(ui, |ui| self.overlay_section(ui));
-        });
+        // Inhalt in einem festen Rechteck: die Breite der Seitenleiste folgt nur dem Ziehen an der
+        // Kante, nicht dem Inhalt (Quelle wechseln, Bereiche auf- und zuklappen)
+        let rect = ui.available_rect_before_wrap();
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(*ui.layout()));
+        child.set_clip_rect(rect.intersect(ui.clip_rect()));
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(&mut child, |ui| {
+                egui::CollapsingHeader::new("Quelle")
+                    .default_open(true)
+                    .show(ui, |ui| self.source_section(ui));
+                egui::CollapsingHeader::new("Sweep-Bereich")
+                    .default_open(true)
+                    .show(ui, |ui| self.range_section(ui));
+                egui::CollapsingHeader::new("Spektrum")
+                    .default_open(true)
+                    .show(ui, |ui| self.spectrum_section(ui));
+                egui::CollapsingHeader::new("Wasserfall")
+                    .default_open(true)
+                    .show(ui, |ui| self.waterfall_section(ui));
+                egui::CollapsingHeader::new("WLAN")
+                    .default_open(true)
+                    .show(ui, |ui| self.wifi_section(ui));
+                egui::CollapsingHeader::new("Signalerkennung")
+                    .default_open(true)
+                    .show(ui, |ui| self.detect_section(ui));
+                egui::CollapsingHeader::new(format!("Andere Funkdienste ({})", self.band.label()))
+                    .id_salt("funkdienste")
+                    .default_open(true)
+                    .show(ui, |ui| self.overlay_section(ui));
+                egui::CollapsingHeader::new("Fenster")
+                    .default_open(true)
+                    .show(ui, |ui| self.window_section(ui));
+            });
+        ui.advance_cursor_after_rect(rect);
     }
 
     fn detect_section(&mut self, ui: &mut egui::Ui) {
@@ -687,14 +693,157 @@ impl WdApp {
     }
 
     fn source_section(&mut self, ui: &mut egui::Ui) {
+        // rechter Rand der breitesten Einstellung im letzten Bild: so breit werden die Textfelder
+        let wid = ui.make_persistent_id("quelle_breite");
+        let mut w = ColW {
+            field: ui.data(|d| d.get_temp(wid)).unwrap_or(0.0),
+            ..Default::default()
+        };
         let mut kind = self.src.kind;
-        egui::ComboBox::from_id_salt("quelle")
-            .selected_text(kind.label())
-            .show_ui(ui, |ui| {
-                for &k in SourceKind::all() {
-                    ui.selectable_value(&mut kind, k, k.label());
+        let mut toggle = false;
+        let running = self.src.running();
+        let mut server_change = None;
+        grid(ui, "quelle", |ui| {
+            // Auswahl in der Beschriftungsspalte, Start/Pause bündig mit den Einstellungen darunter
+            egui::ComboBox::from_id_salt("quelle")
+                .selected_text(kind.label())
+                .show_ui(ui, |ui| {
+                    for &k in SourceKind::all() {
+                        ui.selectable_value(&mut kind, k, k.label());
+                    }
+                });
+            let label = if running { "Pause" } else { "Start" };
+            toggle = ui
+                .add(egui::Button::new(RichText::new(label).strong()).selected(running))
+                .on_hover_text(if running {
+                    "Quelle anhalten"
+                } else {
+                    "Quelle starten"
+                })
+                .clicked();
+            ui.end_row();
+            match self.src.kind {
+                SourceKind::Demo => {
+                    ui.label("Sweeps/s");
+                    w.slider(
+                        ui,
+                        egui::Slider::new(&mut self.src.demo_rate, 1.0..=100.0).integer(),
+                    );
+                    ui.end_row();
                 }
-            });
+                #[cfg(not(target_arch = "wasm32"))]
+                SourceKind::E310 => {
+                    let mut s = self.src.e310.settings.clone();
+                    e310_rows(ui, &mut s, running, &mut w);
+                    if s != self.src.e310.settings {
+                        self.src.e310.apply(s); // geänderte Werte gehen sofort an das Gerät
+                    }
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                SourceKind::HackRf => {
+                    let mut s = self.src.hackrf.settings.clone();
+                    hackrf_rows(ui, &mut s, &mut w);
+                    self.hackrf_apply(s);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                SourceKind::Uhd => {
+                    let mut s = self.src.uhd.settings.clone();
+                    uhd_rows(ui, &mut s, running, &mut w);
+                    if s != self.src.uhd.settings {
+                        self.src.uhd.apply(s); // Gain usw. sofort, Rate/FFT mit neuem Abstimmplan
+                    }
+                }
+                SourceKind::Server => server_change = self.server_rows(ui, &mut w),
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(wid, w.right));
+        // Standardwerte (Adresse, Seriennummer usw. bleiben)
+        match self.src.kind {
+            #[cfg(not(target_arch = "wasm32"))]
+            SourceKind::E310 => {
+                if defaults_button(ui) {
+                    let s = &self.src.e310.settings;
+                    let d = E310Settings {
+                        host: s.host.clone(),
+                        port: s.port,
+                        ..Default::default()
+                    };
+                    self.src.e310.apply(d);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            SourceKind::HackRf => {
+                if defaults_button(ui) {
+                    let d = HackrfSettings {
+                        serial: self.src.hackrf.settings.serial.clone(),
+                        ..Default::default()
+                    };
+                    self.hackrf_apply(d);
+                }
+                ui.weak("Änderungen starten hackrf_sweep neu.");
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            SourceKind::Uhd => {
+                if defaults_button(ui) {
+                    let d = UhdSettings {
+                        args: self.src.uhd.settings.args.clone(),
+                        ..Default::default()
+                    };
+                    self.src.uhd.apply(d);
+                }
+            }
+            SourceKind::Server => {
+                if let Some(st) = self
+                    .src
+                    .remote
+                    .status
+                    .clone()
+                    .filter(|_| self.src.remote.connected)
+                {
+                    use crate::proto::ToServer;
+                    match st.kind.as_str() {
+                        "e310" if defaults_button(ui) => {
+                            server_change = Some(ToServer::E310 {
+                                s: E310Settings {
+                                    host: st.e310.host.clone(),
+                                    port: st.e310.port,
+                                    ..Default::default()
+                                },
+                            });
+                        }
+                        "hackrf" if defaults_button(ui) => {
+                            server_change = Some(ToServer::Hackrf {
+                                s: HackrfSettings {
+                                    serial: st.hackrf.serial.clone(),
+                                    ..Default::default()
+                                },
+                            });
+                        }
+                        "uhd" if defaults_button(ui) => {
+                            server_change = Some(ToServer::Uhd {
+                                s: UhdSettings {
+                                    args: st.uhd.args.clone(),
+                                    ..Default::default()
+                                },
+                            });
+                        }
+                        _ => {}
+                    }
+                    ui.weak(format!("{} Oberfläche(n) verbunden", st.clients));
+                }
+            }
+            SourceKind::Demo => {}
+        }
+        if let Some(c) = server_change {
+            self.server_send(c);
+        }
+        if toggle {
+            if running {
+                self.src.stop();
+            } else {
+                self.start_source();
+            }
+        }
         if kind != self.src.kind {
             let was_running = self.src.running();
             self.src.set_kind(kind);
@@ -703,124 +852,10 @@ impl WdApp {
                 self.start_source();
             }
         }
-        ui.add_space(4.0);
-        match self.src.kind {
-            SourceKind::Demo => {
-                grid(ui, "demo", |ui| {
-                    ui.label("Sweeps/s");
-                    ui.add(egui::Slider::new(&mut self.src.demo_rate, 1.0..=100.0).integer());
-                    ui.end_row();
-                });
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            SourceKind::E310 => self.e310_section(ui),
-            #[cfg(not(target_arch = "wasm32"))]
-            SourceKind::HackRf => self.hackrf_section(ui),
-            #[cfg(not(target_arch = "wasm32"))]
-            SourceKind::Uhd => self.uhd_section(ui),
-            SourceKind::Server => self.server_section(ui),
-        }
-    }
-
-    fn server_section(&mut self, ui: &mut egui::Ui) {
-        let now = self.now();
-        let running = self.src.running();
-        let r = &mut self.src.remote;
-        grid(ui, "server", |ui| server_conn_rows(ui, r, running));
-        let Some(st) = r.status.clone().filter(|_| r.connected) else {
-            return;
-        };
-        ui.add_space(4.0);
-        let mut kind = st.kind.clone();
-        let label = |k: &str| {
-            st.kinds
-                .iter()
-                .find(|x| x.0 == k)
-                .map_or(k.to_string(), |x| x.1.clone())
-        };
-        grid(ui, "server_quelle", |ui| {
-            ui.label("Quelle am Server");
-            egui::ComboBox::from_id_salt("server_quelle")
-                .selected_text(label(&kind))
-                .show_ui(ui, |ui| {
-                    for (k, l) in &st.kinds {
-                        ui.selectable_value(&mut kind, k.clone(), l);
-                    }
-                });
-            ui.end_row();
-        });
-        if kind != st.kind {
-            r.send(&crate::proto::ToServer::Kind { kind });
-            return;
-        }
-        use crate::proto::ToServer;
-        let mut changed = None;
-        match st.kind.as_str() {
-            "demo" => {
-                let mut rate = st.demo_rate;
-                grid(ui, "server_demo", |ui| {
-                    ui.label("Sweeps/s");
-                    ui.add(egui::Slider::new(&mut rate, 1.0..=100.0).integer());
-                    ui.end_row();
-                });
-                if rate != st.demo_rate {
-                    changed = Some(ToServer::DemoRate { rate });
-                }
-            }
-            "e310" => {
-                let mut s = st.e310.clone();
-                e310_ui(ui, &mut s, st.running);
-                if s != st.e310 {
-                    changed = Some(ToServer::E310 { s });
-                }
-            }
-            "hackrf" => {
-                let mut s = st.hackrf.clone();
-                hackrf_ui(ui, &mut s, st.running);
-                if s != st.hackrf {
-                    changed = Some(ToServer::Hackrf { s });
-                }
-            }
-            "uhd" => {
-                let mut s = st.uhd.clone();
-                uhd_ui(ui, &mut s, st.running);
-                if s != st.uhd {
-                    changed = Some(ToServer::Uhd { s });
-                }
-            }
-            _ => {}
-        }
-        if let Some(c) = changed {
-            // sofort auch lokal übernehmen, damit Schieberegler nicht zurückspringen
-            if let Some(local) = r.status.as_mut() {
-                match &c {
-                    ToServer::DemoRate { rate } => local.demo_rate = *rate,
-                    ToServer::E310 { s } => local.e310 = s.clone(),
-                    ToServer::Hackrf { s } => local.hackrf = s.clone(),
-                    ToServer::Uhd { s } => local.uhd = s.clone(),
-                    _ => {}
-                }
-            }
-            r.last_edit = now;
-            r.send(&c);
-        }
-        ui.weak(format!("{} Oberfläche(n) verbunden", st.clients));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn e310_section(&mut self, ui: &mut egui::Ui) {
-        let running = self.src.running();
-        let mut s = self.src.e310.settings.clone();
-        e310_ui(ui, &mut s, running);
-        if s != self.src.e310.settings {
-            self.src.e310.apply(s); // geänderte Werte gehen sofort an das Gerät
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn hackrf_section(&mut self, ui: &mut egui::Ui) {
-        let mut s = self.src.hackrf.settings.clone();
-        hackrf_ui(ui, &mut s, false);
+    fn hackrf_apply(&mut self, s: HackrfSettings) {
         if s != self.src.hackrf.settings {
             self.src.hackrf.settings = s;
             // hackrf_sweep hat keine Live-Steuerung → kurz warten, dann neu starten
@@ -828,14 +863,80 @@ impl WdApp {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    fn uhd_section(&mut self, ui: &mut egui::Ui) {
+    /// Zeilen der Quelle „Server“ im Quellen-Raster; gibt eine Änderung für den Server zurück
+    fn server_rows(&mut self, ui: &mut egui::Ui, w: &mut ColW) -> Option<crate::proto::ToServer> {
+        use crate::proto::ToServer;
         let running = self.src.running();
-        let mut s = self.src.uhd.settings.clone();
-        uhd_ui(ui, &mut s, running);
-        if s != self.src.uhd.settings {
-            self.src.uhd.apply(s); // Gain usw. sofort, Rate/FFT mit neuem Abstimmplan
+        let r = &mut self.src.remote;
+        server_conn_rows(ui, r, running, w);
+        let st = r.status.clone().filter(|_| r.connected)?;
+        let mut kind = st.kind.clone();
+        let label = |k: &str| {
+            st.kinds
+                .iter()
+                .find(|x| x.0 == k)
+                .map_or(k.to_string(), |x| x.1.clone())
+        };
+        ui.label("Quelle am Server");
+        w.track(
+            egui::ComboBox::from_id_salt("server_quelle")
+                .selected_text(label(&kind))
+                .show_ui(ui, |ui| {
+                    for (k, l) in &st.kinds {
+                        ui.selectable_value(&mut kind, k.clone(), l);
+                    }
+                })
+                .response,
+        );
+        ui.end_row();
+        if kind != st.kind {
+            r.send(&ToServer::Kind { kind });
+            return None;
         }
+        match st.kind.as_str() {
+            "demo" => {
+                let mut rate = st.demo_rate;
+                ui.label("Sweeps/s");
+                w.slider(ui, egui::Slider::new(&mut rate, 1.0..=100.0).integer());
+                ui.end_row();
+                (rate != st.demo_rate).then_some(ToServer::DemoRate { rate })
+            }
+            "e310" => {
+                let mut s = st.e310.clone();
+                e310_rows(ui, &mut s, st.running, w);
+                (s != st.e310).then_some(ToServer::E310 { s })
+            }
+            "hackrf" => {
+                let mut s = st.hackrf.clone();
+                hackrf_rows(ui, &mut s, w);
+                (s != st.hackrf).then_some(ToServer::Hackrf { s })
+            }
+            "uhd" => {
+                let mut s = st.uhd.clone();
+                uhd_rows(ui, &mut s, st.running, w);
+                (s != st.uhd).then_some(ToServer::Uhd { s })
+            }
+            _ => None,
+        }
+    }
+
+    /// Geänderte Einstellung an den Server schicken und sofort auch lokal übernehmen, damit
+    /// Schieberegler nicht zurückspringen
+    fn server_send(&mut self, c: crate::proto::ToServer) {
+        use crate::proto::ToServer;
+        let now = self.now();
+        let r = &mut self.src.remote;
+        if let Some(local) = r.status.as_mut() {
+            match &c {
+                ToServer::DemoRate { rate } => local.demo_rate = *rate,
+                ToServer::E310 { s } => local.e310 = s.clone(),
+                ToServer::Hackrf { s } => local.hackrf = s.clone(),
+                ToServer::Uhd { s } => local.uhd = s.clone(),
+                _ => {}
+            }
+        }
+        r.last_edit = now;
+        r.send(&c);
     }
 
     fn range_section(&mut self, ui: &mut egui::Ui) {
@@ -939,36 +1040,63 @@ impl WdApp {
         grid(ui, "wlan", |ui| {
             ui.label("Quelle");
             let mut src = w.cfg.source.clone();
-            egui::ComboBox::from_id_salt("wlan_quelle")
-                .selected_text(if w.is_demo() {
-                    "Demo"
-                } else if w.is_server() {
-                    "Server (Netz)"
-                } else if w.is_monitor() {
-                    "Monitormodus"
-                } else {
-                    "System-Scan"
-                })
-                .show_ui(ui, |ui| {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    ui.selectable_value(&mut src, "system".to_string(), "System-Scan");
-                    #[cfg(target_os = "linux")]
-                    ui.selectable_value(&mut src, "monitor".to_string(), "Monitormodus")
-                        .on_hover_text("Netze aus dem Monitormodus (Reiter Monitor starten)");
-                    ui.selectable_value(&mut src, "server".to_string(), "Server (Netz)")
-                        .on_hover_text(
-                            "Scan, Verbindung und Monitormodus am WifiDiver-Server \
-                             (Adresse wie bei der SDR-Quelle „Server“)",
-                        );
-                    ui.selectable_value(&mut src, "demo".to_string(), "Demo");
-                });
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("wlan_quelle")
+                    .selected_text(if w.is_demo() {
+                        "Demo"
+                    } else if w.is_server() {
+                        "Server (Netz)"
+                    } else if w.is_monitor() {
+                        "Monitormodus"
+                    } else {
+                        "System-Scan"
+                    })
+                    .show_ui(ui, |ui| {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        ui.selectable_value(&mut src, "system".to_string(), "System-Scan");
+                        #[cfg(target_os = "linux")]
+                        ui.selectable_value(&mut src, "monitor".to_string(), "Monitormodus")
+                            .on_hover_text("Netze aus dem Monitormodus (Reiter Monitor starten)");
+                        ui.selectable_value(&mut src, "server".to_string(), "Server (Netz)")
+                            .on_hover_text(
+                                "Scan, Verbindung und Monitormodus am WifiDiver-Server \
+                                 (Adresse wie bei der SDR-Quelle „Server“)",
+                            );
+                        ui.selectable_value(&mut src, "demo".to_string(), "Demo");
+                    });
+                // Scan anhalten/fortsetzen; die Netze bleiben sichtbar
+                let on = !w.cfg.paused;
+                let held = w.scan_held_by_monitor();
+                let b = ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(if on { "Pause" } else { "Start" }).strong(),
+                        )
+                        .selected(on && !held),
+                    )
+                    .on_hover_text(if held {
+                        "Scan angehalten, solange der Monitormodus läuft"
+                    } else if on {
+                        "Scan anhalten, die Netze bleiben sichtbar"
+                    } else {
+                        "Scan fortsetzen"
+                    });
+                if b.clicked() {
+                    w.set_paused(on);
+                }
+            });
             if src != w.cfg.source {
                 w.cfg.source = src;
                 restart = true;
             }
             ui.end_row();
+            if w.scan_held_by_monitor() {
+                ui.label("");
+                ui.weak("angehalten: Monitormodus läuft");
+                ui.end_row();
+            }
             if w.is_server() && self.src.kind != SourceKind::Server {
-                server_conn_rows(ui, &mut self.src.remote, true);
+                server_conn_rows(ui, &mut self.src.remote, true, &ColW::default());
             }
             if !w.is_demo()
                 && !w.is_monitor()
@@ -1016,27 +1144,18 @@ impl WdApp {
                 w.set_interval(iv);
             }
             ui.end_row();
-            ui.label("Scan");
-            let mut p = w.cfg.paused;
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut p, "Pause")
-                    .on_hover_text("Scan anhalten, die Netze bleiben sichtbar");
-                if w.scan_held_by_monitor() {
-                    ui.weak("(angehalten: Monitormodus läuft)");
-                }
-            });
-            if p != w.cfg.paused {
-                w.set_paused(p);
-            }
-            ui.end_row();
-            ui.label("WLAN-Kanäle");
+            ui.label("Transparenz");
+            let mut t = 1.0 - w.cfg.ap_alpha;
             ui.add(
-                egui::Slider::new(&mut w.cfg.ap_alpha, 0.0..=1.0)
+                egui::Slider::new(&mut t, 0.0..=1.0)
                     .custom_formatter(|v, _| format!("{:.0} %", v * 100.0)),
             )
             .on_hover_text(
-                "Deckkraft der WLAN-Kanäle im Spektrum: 100 % = volle Stärke, 0 % = ausgeblendet",
+                "Transparenz der WLAN-Kanäle im Spektrum: 0 % = volle Stärke, 100 % = ausgeblendet",
             );
+            if (1.0 - t - w.cfg.ap_alpha).abs() > 1e-6 {
+                w.cfg.ap_alpha = (1.0 - t).clamp(0.0, 1.0);
+            }
             ui.end_row();
         });
         if !w.is_demo()
@@ -1101,38 +1220,9 @@ impl WdApp {
         }
     }
 
-    fn display_section(&mut self, ui: &mut egui::Ui) {
+    fn spectrum_section(&mut self, ui: &mut egui::Ui) {
         let c = &mut self.cfg;
-        grid(ui, "anzeige", |ui| {
-            ui.label("Skalierung")
-                .on_hover_text("Grösse der ganzen Oberfläche; auch mit Strg + / Strg − / Strg 0");
-            let mut scale = c.ui_scale;
-            egui::ComboBox::from_id_salt("skalierung")
-                .selected_text(format!("{:.0} %", scale * 100.0))
-                .show_ui(ui, |ui| {
-                    for p in [80, 90, 100, 110, 125, 150, 175, 200, 250] {
-                        let v = p as f32 / 100.0;
-                        if ui
-                            .selectable_label((scale - v).abs() < 0.005, format!("{p} %"))
-                            .clicked()
-                        {
-                            scale = v;
-                        }
-                    }
-                });
-            if (scale - c.ui_scale).abs() > 1e-4 {
-                c.ui_scale = scale;
-                ui.ctx().set_zoom_factor(scale);
-            }
-            ui.end_row();
-            ui.label("Bilder/s")
-                .on_hover_text("Weniger Bilder/s senken die CPU-Last fast linear");
-            ui.horizontal(|ui| {
-                for f in [25, 15, 10, 5] {
-                    ui.selectable_value(&mut c.fps, f, f.to_string());
-                }
-            });
-            ui.end_row();
+        grid(ui, "spektrum", |ui| {
             ui.label("Live");
             ui.horizontal(|ui| {
                 ui.checkbox(&mut c.show_live, "");
@@ -1148,15 +1238,13 @@ impl WdApp {
                     .custom_formatter(|v, _| format!("{v:.0} %")),
             );
             ui.end_row();
-            ui.label("  Füllung");
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut c.fill, "");
-                ui.add_enabled(
-                    c.fill,
-                    egui::Slider::new(&mut c.fill_alpha, 0.05..=0.8)
-                        .custom_formatter(|v, _| format!("{:.0} %", v * 100.0)),
-                );
-            });
+            ui.label("  Füllung")
+                .on_hover_text("Fläche unter der Live-Kurve; 0 % = keine Füllung");
+            ui.add(
+                egui::Slider::new(&mut c.fill_alpha, 0.0..=0.8)
+                    .custom_formatter(|v, _| format!("{:.0} %", v * 100.0)),
+            );
+            c.fill = c.fill_alpha > 0.005;
             ui.end_row();
             ui.label("Peak-Hold");
             ui.horizontal(|ui| {
@@ -1179,7 +1267,7 @@ impl WdApp {
                 }
             });
             ui.end_row();
-            ui.label("Spektrum");
+            ui.label("Pegelbereich");
             ui.horizontal(|ui| {
                 ui.add(
                     egui::DragValue::new(&mut self.spectrum.lo_db)
@@ -1217,10 +1305,24 @@ impl WdApp {
                 }
             });
             ui.end_row();
-            ui.label("Wasserfall");
-            ui.checkbox(&mut c.show_waterfall, "anzeigen");
+            ui.label("Auto-Pegel").on_hover_text(
+                "Spektrum und Wasserfall auf Rauschboden und stärkste Signale einstellen",
+            );
+            ui.checkbox(&mut c.auto_levels, "nach dem Start");
             ui.end_row();
-            ui.label("  Farbskala");
+        });
+        if self.spectrum.hi_db < self.spectrum.lo_db + 10.0 {
+            self.spectrum.hi_db = self.spectrum.lo_db + 10.0;
+        }
+    }
+
+    fn waterfall_section(&mut self, ui: &mut egui::Ui) {
+        let c = &mut self.cfg;
+        grid(ui, "wasserfall", |ui| {
+            ui.label("Anzeigen");
+            ui.checkbox(&mut c.show_waterfall, "");
+            ui.end_row();
+            ui.label("Farbskala");
             let cur = crate::waterfall::COLORMAPS
                 .iter()
                 .find(|(k, _)| *k == c.colormap)
@@ -1233,7 +1335,7 @@ impl WdApp {
                     }
                 });
             ui.end_row();
-            ui.label("  Zeilen").on_hover_text(
+            ui.label("Zeilen").on_hover_text(
                 "Länge des Verlaufs; eine Zeile je 40 ms. Ändern leert den Wasserfall.",
             );
             ui.add(
@@ -1257,24 +1359,52 @@ impl WdApp {
                 );
             });
             ui.end_row();
-            ui.label("Auto-Pegel");
-            ui.checkbox(&mut c.auto_levels, "nach dem Start");
-            ui.end_row();
         });
-        self.apply_display();
-        if self.spectrum.hi_db < self.spectrum.lo_db + 10.0 {
-            self.spectrum.hi_db = self.spectrum.lo_db + 10.0;
-        }
         if self.waterfall.hi_db < self.waterfall.lo_db + 5.0 {
             self.waterfall.hi_db = self.waterfall.lo_db + 5.0;
         }
+    }
+
+    fn window_section(&mut self, ui: &mut egui::Ui) {
+        let c = &mut self.cfg;
+        grid(ui, "fenster", |ui| {
+            ui.label("Skalierung")
+                .on_hover_text("Grösse der ganzen Oberfläche; auch mit Strg + / Strg − / Strg 0");
+            let mut scale = c.ui_scale;
+            egui::ComboBox::from_id_salt("skalierung")
+                .selected_text(format!("{:.0} %", scale * 100.0))
+                .show_ui(ui, |ui| {
+                    for p in [80, 90, 100, 110, 125, 150, 175, 200, 250] {
+                        let v = p as f32 / 100.0;
+                        if ui
+                            .selectable_label((scale - v).abs() < 0.005, format!("{p} %"))
+                            .clicked()
+                        {
+                            scale = v;
+                        }
+                    }
+                });
+            if (scale - c.ui_scale).abs() > 1e-4 {
+                c.ui_scale = scale;
+                ui.ctx().set_zoom_factor(scale);
+            }
+            ui.end_row();
+            ui.label("Bilder/s")
+                .on_hover_text("Weniger Bilder/s senken die CPU-Last fast linear");
+            ui.horizontal(|ui| {
+                for f in [25, 15, 10, 5] {
+                    ui.selectable_value(&mut c.fps, f, f.to_string());
+                }
+            });
+            ui.end_row();
+        });
     }
 
     /// Darstellungs-Einstellungen auf Spektrum und Wasserfall übertragen
     fn apply_display(&mut self) {
         let c = &self.cfg;
         let col = |v: [u8; 3]| Color32::from_rgb(v[0], v[1], v[2]);
-        self.spectrum.fill = c.fill;
+        self.spectrum.fill = c.fill && c.fill_alpha > 0.005;
         self.spectrum.fill_alpha = c.fill_alpha;
         self.spectrum.show_live = c.show_live;
         self.spectrum.live_color = col(c.color_live);
@@ -1579,10 +1709,12 @@ impl eframe::App for WdApp {
         if self.cfg.side_panel {
             egui::Panel::right("einstellungen")
                 .resizable(true)
-                .default_size(320.0)
-                .size_range(240.0..=520.0)
+                .default_size(380.0)
+                .size_range(280.0..=600.0)
                 .show(ui, |ui| self.side_panel(ui));
         }
+        // auch bei ausgeblendeter Seitenleiste (Offset folgt der Quelle)
+        self.apply_display();
         self.wifi_remote(now);
         if self.wifi.poll(now) {
             self.clf.set_aps(&self.wifi.aps);
@@ -1647,236 +1779,320 @@ impl eframe::App for WdApp {
     }
 }
 
-/// Zweispaltiges Raster Beschriftung | Wert
-/// Formular der E310Settings
-fn e310_ui(ui: &mut egui::Ui, s: &mut E310Settings, running: bool) {
-    use wd_core::e310::GainMode;
-    let _ = running;
-    grid(ui, "e310", |ui| {
-        ui.label("Adresse");
-        ui.add_enabled(
-            !running,
-            egui::TextEdit::singleline(&mut s.host).desired_width(140.0),
-        )
-        .on_disabled_hover_text("Zum Ändern stoppen");
-        ui.end_row();
-        ui.label("Port");
-        ui.add_enabled(!running, egui::DragValue::new(&mut s.port).range(1..=65535));
-        ui.end_row();
+/// Breiten im Quellen-Raster: Textfelder (Adresse, Seriennummer, Geräte-Args) reichen bis zum
+/// rechten Rand der breitesten Einstellung darunter (gemessen im letzten Bild)
+#[derive(Default)]
+struct ColW {
+    /// rechter Rand aus dem letzten Bild (0 = noch unbekannt)
+    field: f32,
+    /// rechter Rand in diesem Bild
+    right: f32,
+    /// Länge der Schiene des letzten Schiebereglers
+    rail: f32,
+}
 
-        ui.label("Abtastrate");
-        ui.add(
-            egui::Slider::new(&mut s.rate_msps, 2.1..=30.72)
-                .suffix(" MS/s")
-                .step_by(0.01),
-        );
-        ui.end_row();
-        ui.label("Verstärkung");
+impl ColW {
+    fn track(&mut self, r: egui::Response) -> egui::Response {
+        self.right = self.right.max(r.rect.max.x);
+        r
+    }
+
+    /// Schieberegler; die Schiene passt sich der Breite der Seitenleiste an, damit Schiene und
+    /// Wert immer hineinpassen
+    fn slider(&mut self, ui: &mut egui::Ui, s: egui::Slider) -> egui::Response {
+        // Platz für den Wert rechts daneben (z.B. „30.72 MS/s“)
+        let rail = (ui.available_width() - 95.0).clamp(50.0, 150.0);
+        self.rail = rail;
+        let old = ui.spacing().slider_width;
+        ui.spacing_mut().slider_width = rail;
+        let r = ui.add(s);
+        ui.spacing_mut().slider_width = old;
+        self.track(r)
+    }
+
+    /// Breite eines Textfelds, das in der Zelle an der aktuellen Position beginnt
+    fn text_w(&self, ui: &egui::Ui) -> f32 {
+        let w = if self.field > 0.0 {
+            self.field - ui.cursor().min.x
+        } else {
+            140.0
+        };
+        // nie über den sichtbaren Rand hinaus
+        w.min(ui.available_width()).max(80.0)
+    }
+}
+
+fn defaults_button(ui: &mut egui::Ui) -> bool {
+    ui.small_button("Standardwerte").clicked()
+}
+
+/// Portnummer als gewöhnliches Textfeld (nur Ziffern, nicht mit der Maus verstellbar)
+fn port_edit(ui: &mut egui::Ui, id: &str, port: &mut u16, enabled: bool) -> egui::Response {
+    let id = ui.make_persistent_id(id);
+    let mut t: String = ui
+        .data(|d| d.get_temp(id))
+        .unwrap_or_else(|| port.to_string());
+    let r = ui.add_enabled(
+        enabled,
+        egui::TextEdit::singleline(&mut t)
+            .char_limit(5)
+            .desired_width(60.0),
+    );
+    t.retain(|c| c.is_ascii_digit());
+    if r.has_focus() {
+        if let Ok(p) = t.parse::<u16>()
+            && p > 0
+        {
+            *port = p;
+        }
+        ui.data_mut(|d| d.insert_temp(id, t));
+    } else {
+        // nicht in Bearbeitung: gültigen Wert anzeigen (leere oder ungültige Eingabe verworfen)
+        ui.data_mut(|d| d.remove::<String>(id));
+    }
+    r
+}
+
+/// Zeilen der E310Settings im Quellen-Raster
+fn e310_rows(ui: &mut egui::Ui, s: &mut E310Settings, running: bool, w: &mut ColW) {
+    use wd_core::e310::GainMode;
+    ui.label("Adresse");
+    let tw = w.text_w(ui);
+    ui.add_enabled(
+        !running,
+        egui::TextEdit::singleline(&mut s.host).desired_width(tw),
+    )
+    .on_disabled_hover_text("Zum Ändern anhalten");
+    ui.end_row();
+    ui.label("Port");
+    port_edit(ui, "e310_port", &mut s.port, !running).on_disabled_hover_text("Zum Ändern anhalten");
+    ui.end_row();
+
+    ui.label("Abtastrate");
+    w.slider(
+        ui,
+        egui::Slider::new(&mut s.rate_msps, 2.1..=30.72)
+            .suffix(" MS/s")
+            .step_by(0.01),
+    );
+    ui.end_row();
+    ui.label("Verstärkung");
+    w.track(
         egui::ComboBox::from_id_salt("gain_mode")
             .selected_text(gain_mode_label(s.gain_mode))
             .show_ui(ui, |ui| {
                 for m in GainMode::ALL {
                     ui.selectable_value(&mut s.gain_mode, m, gain_mode_label(m));
                 }
-            });
-        ui.end_row();
-        ui.label("RX-Gain");
-        ui.add(
-            egui::Slider::new(&mut s.gain_db, -3.0..=71.0)
-                .suffix(" dB")
-                .step_by(1.0),
-        );
-        ui.end_row();
-        ui.label("FFT-Größe");
+            })
+            .response,
+    );
+    ui.end_row();
+    ui.label("RX-Gain");
+    w.slider(
+        ui,
+        egui::Slider::new(&mut s.gain_db, -3.0..=71.0)
+            .suffix(" dB")
+            .step_by(1.0),
+    );
+    ui.end_row();
+    ui.label("FFT-Größe");
+    w.track(
         egui::ComboBox::from_id_salt("fft")
             .selected_text(s.fft_size.to_string())
             .show_ui(ui, |ui| {
                 for n in [256, 512, 1024, 2048, 4096] {
                     ui.selectable_value(&mut s.fft_size, n, n.to_string());
                 }
-            });
-        ui.end_row();
-        ui.label("Mittelungen");
-        ui.add(egui::Slider::new(&mut s.averages, 1..=512).logarithmic(true));
-        ui.end_row();
-        ui.label("Genutzte Bandbreite").on_hover_text(
-            "Anteil der Abtastrate pro Schritt; der Rest (Filterflanken) wird verworfen",
-        );
-        ui.add(
-            egui::Slider::new(&mut s.usable, 0.3..=0.95)
-                .step_by(0.05)
-                .suffix(" × Rate"),
-        );
-        ui.end_row();
-        ui.label("Einschwingzeit");
-        ui.add(
-            egui::Slider::new(&mut s.settle_ms, 0.0..=20.0)
-                .step_by(0.1)
-                .suffix(" ms"),
-        );
-        ui.end_row();
-        ui.label("Max. Sweeps/s")
-            .on_hover_text("0 = so schnell wie möglich");
-        ui.add(egui::Slider::new(&mut s.max_rate, 0..=200));
-        ui.end_row();
-        ui.label("Max. Werte/Sweep").on_hover_text(
-            "Das Gerät fasst benachbarte Werte per Maximum zusammen; die Anzeige rastert auf 1500 Punkte",
-        );
-        ui.add(egui::Slider::new(&mut s.max_bins, 500..=16384).logarithmic(true));
-        ui.end_row();
-        ui.label("RF-Port")
-            .on_hover_text("leer = unverändert, z.B. A_BALANCED");
-        ui.add_enabled(
-            !running,
-            egui::TextEdit::singleline(&mut s.rf_port).desired_width(140.0),
-        );
-        ui.end_row();
-    });
-    if ui.small_button("Standardwerte").clicked() {
-        *s = E310Settings {
-            host: s.host.clone(),
-            port: s.port,
-            ..Default::default()
-        };
-    }
+            })
+            .response,
+    );
+    ui.end_row();
+    ui.label("Mittelungen");
+    w.slider(
+        ui,
+        egui::Slider::new(&mut s.averages, 1..=512).logarithmic(true),
+    );
+    ui.end_row();
+    ui.label("Genutzte Bandbreite").on_hover_text(
+        "Anteil der Abtastrate pro Schritt; der Rest (Filterflanken) wird verworfen",
+    );
+    w.slider(
+        ui,
+        egui::Slider::new(&mut s.usable, 0.3..=0.95)
+            .step_by(0.05)
+            .suffix(" × Rate"),
+    );
+    ui.end_row();
+    ui.label("Einschwingzeit");
+    w.slider(
+        ui,
+        egui::Slider::new(&mut s.settle_ms, 0.0..=20.0)
+            .step_by(0.1)
+            .suffix(" ms"),
+    );
+    ui.end_row();
+    ui.label("Max. Sweeps/s")
+        .on_hover_text("0 = so schnell wie möglich");
+    w.slider(ui, egui::Slider::new(&mut s.max_rate, 0..=200));
+    ui.end_row();
+    ui.label("Max. Werte/Sweep").on_hover_text(
+        "Das Gerät fasst benachbarte Werte per Maximum zusammen; die Anzeige rastert auf 1500 Punkte",
+    );
+    w.slider(
+        ui,
+        egui::Slider::new(&mut s.max_bins, 500..=16384).logarithmic(true),
+    );
+    ui.end_row();
+    ui.label("RF-Port")
+        .on_hover_text("leer = unverändert, z.B. A_BALANCED");
+    // so breit wie die Schiene der Schieberegler darüber
+    let sw = w.rail;
+    ui.add_enabled(
+        !running,
+        egui::TextEdit::singleline(&mut s.rf_port).desired_width(sw),
+    )
+    .on_disabled_hover_text("Zum Ändern anhalten");
+    ui.end_row();
 }
 
-/// Formular der HackrfSettings
-fn hackrf_ui(ui: &mut egui::Ui, s: &mut HackrfSettings, running: bool) {
-    let _ = running;
-    grid(ui, "hackrf", |ui| {
-        ui.label("Seriennummer")
-            .on_hover_text("leer = erstes Gerät");
-        ui.add(egui::TextEdit::singleline(&mut s.serial).desired_width(140.0));
-        ui.end_row();
-        ui.label("Bin-Breite").on_hover_text(
-            "Feinere Bins kosten Sweeps/s; die Anzeige rastert ohnehin auf 1500 Punkte",
-        );
+/// Zeilen der HackrfSettings im Quellen-Raster
+fn hackrf_rows(ui: &mut egui::Ui, s: &mut HackrfSettings, w: &mut ColW) {
+    ui.label("Seriennummer")
+        .on_hover_text("leer = erstes Gerät");
+    let tw = w.text_w(ui);
+    ui.add(egui::TextEdit::singleline(&mut s.serial).desired_width(tw));
+    ui.end_row();
+    ui.label("Bin-Breite")
+        .on_hover_text("Feinere Bins kosten Sweeps/s; die Anzeige rastert ohnehin auf 1500 Punkte");
+    w.track(
         egui::ComboBox::from_id_salt("hackrf_bin")
             .selected_text(format!("{} kHz", s.bin_width_hz / 1000))
             .show_ui(ui, |ui| {
-                for w in [20_000, 50_000, 100_000, 200_000, 500_000, 1_000_000] {
-                    ui.selectable_value(&mut s.bin_width_hz, w, format!("{} kHz", w / 1000));
+                for b in [20_000, 50_000, 100_000, 200_000, 500_000, 1_000_000] {
+                    ui.selectable_value(&mut s.bin_width_hz, b, format!("{} kHz", b / 1000));
                 }
-            });
-        ui.end_row();
-        ui.label("LNA (ZF)");
-        ui.add(
-            egui::Slider::new(&mut s.lna_db, 0..=40)
-                .step_by(8.0)
-                .suffix(" dB"),
-        );
-        ui.end_row();
-        ui.label("VGA (Basisband)");
-        ui.add(
-            egui::Slider::new(&mut s.vga_db, 0..=62)
-                .step_by(2.0)
-                .suffix(" dB"),
-        );
-        ui.end_row();
-        ui.label("RF-Verstärker");
-        ui.checkbox(&mut s.amp, "+14 dB");
-        ui.end_row();
-        ui.label("Antennenspeisung")
-            .on_hover_text("Nur mit aktiven Antennen/LNAs einschalten");
-        ui.checkbox(&mut s.antenna_power, "an");
-        ui.end_row();
-    });
-    if ui.small_button("Standardwerte").clicked() {
-        *s = HackrfSettings {
-            serial: s.serial.clone(),
-            ..Default::default()
-        };
-    }
-    ui.weak("Änderungen starten hackrf_sweep neu.");
+            })
+            .response,
+    );
+    ui.end_row();
+    ui.label("LNA (ZF)");
+    w.slider(
+        ui,
+        egui::Slider::new(&mut s.lna_db, 0..=40)
+            .step_by(8.0)
+            .suffix(" dB"),
+    );
+    ui.end_row();
+    ui.label("VGA (Basisband)");
+    w.slider(
+        ui,
+        egui::Slider::new(&mut s.vga_db, 0..=62)
+            .step_by(2.0)
+            .suffix(" dB"),
+    );
+    ui.end_row();
+    ui.label("RF-Verstärker");
+    ui.checkbox(&mut s.amp, "+14 dB");
+    ui.end_row();
+    ui.label("Antennenspeisung")
+        .on_hover_text("Nur mit aktiven Antennen/LNAs einschalten");
+    ui.checkbox(&mut s.antenna_power, "an");
+    ui.end_row();
 }
 
-/// Formular der UhdSettings
-fn uhd_ui(ui: &mut egui::Ui, s: &mut UhdSettings, running: bool) {
-    let _ = running;
-    grid(ui, "uhd", |ui| {
-        ui.label("Geräte-Args")
-            .on_hover_text("leer = erstes Gerät, z.B. type=b200 oder serial=…");
-        ui.add_enabled(
-            !running,
-            egui::TextEdit::singleline(&mut s.args).desired_width(140.0),
-        )
-        .on_disabled_hover_text("Zum Ändern stoppen");
-        ui.end_row();
-        ui.label("Abtastrate")
-            .on_hover_text("B210: bis 61.44 MS/s über USB 3, über USB 2 höchstens ~40");
-        ui.add(
-            egui::Slider::new(&mut s.rate_msps, 1.0..=61.44)
-                .step_by(0.5)
-                .suffix(" MS/s"),
-        );
-        ui.end_row();
-        ui.label("RX-Gain");
-        ui.add(
-            egui::Slider::new(&mut s.gain_db, 0.0..=76.0)
-                .step_by(1.0)
-                .suffix(" dB"),
-        );
-        ui.end_row();
-        ui.label("Antenne");
+/// Zeilen der UhdSettings im Quellen-Raster
+fn uhd_rows(ui: &mut egui::Ui, s: &mut UhdSettings, running: bool, w: &mut ColW) {
+    ui.label("Geräte-Args")
+        .on_hover_text("leer = erstes Gerät, z.B. type=b200 oder serial=…");
+    let tw = w.text_w(ui);
+    ui.add_enabled(
+        !running,
+        egui::TextEdit::singleline(&mut s.args).desired_width(tw),
+    )
+    .on_disabled_hover_text("Zum Ändern anhalten");
+    ui.end_row();
+    ui.label("Abtastrate")
+        .on_hover_text("B210: bis 61.44 MS/s über USB 3, über USB 2 höchstens ~40");
+    w.slider(
+        ui,
+        egui::Slider::new(&mut s.rate_msps, 1.0..=61.44)
+            .step_by(0.5)
+            .suffix(" MS/s"),
+    );
+    ui.end_row();
+    ui.label("RX-Gain");
+    w.slider(
+        ui,
+        egui::Slider::new(&mut s.gain_db, 0.0..=76.0)
+            .step_by(1.0)
+            .suffix(" dB"),
+    );
+    ui.end_row();
+    ui.label("Antenne");
+    w.track(
         egui::ComboBox::from_id_salt("uhd_ant")
             .selected_text(s.antenna.clone())
             .show_ui(ui, |ui| {
                 for a in ["RX2", "TX/RX"] {
                     ui.selectable_value(&mut s.antenna, a.to_string(), a);
                 }
-            });
-        ui.end_row();
-        ui.label("FFT-Größe");
+            })
+            .response,
+    );
+    ui.end_row();
+    ui.label("FFT-Größe");
+    w.track(
         egui::ComboBox::from_id_salt("uhd_fft")
             .selected_text(s.fft_size.to_string())
             .show_ui(ui, |ui| {
                 for n in [256, 512, 1024, 2048, 4096] {
                     ui.selectable_value(&mut s.fft_size, n, n.to_string());
                 }
-            });
-        ui.end_row();
-        ui.label("Mittelungen");
-        ui.add(egui::Slider::new(&mut s.averages, 1..=512).logarithmic(true));
-        ui.end_row();
-        ui.label("Genutzte Bandbreite").on_hover_text(
-            "Anteil der Abtastrate pro Schritt; der Rest (Filterflanken) wird verworfen",
-        );
-        ui.add(
-            egui::Slider::new(&mut s.usable, 0.3..=0.95)
-                .step_by(0.05)
-                .suffix(" × Rate"),
-        );
-        ui.end_row();
-        ui.label("Einschwingzeit");
-        ui.add(
-            egui::Slider::new(&mut s.settle_ms, 0.0..=20.0)
-                .step_by(0.1)
-                .suffix(" ms"),
-        );
-        ui.end_row();
-        ui.label("Max. Sweeps/s")
-            .on_hover_text("0 = so schnell wie möglich (kostet ein Vielfaches an CPU)");
-        ui.add(egui::Slider::new(&mut s.max_rate, 0..=200));
-        ui.end_row();
-    });
-    if ui.small_button("Standardwerte").clicked() {
-        *s = UhdSettings {
-            args: s.args.clone(),
-            ..Default::default()
-        };
-    }
+            })
+            .response,
+    );
+    ui.end_row();
+    ui.label("Mittelungen");
+    w.slider(
+        ui,
+        egui::Slider::new(&mut s.averages, 1..=512).logarithmic(true),
+    );
+    ui.end_row();
+    ui.label("Genutzte Bandbreite").on_hover_text(
+        "Anteil der Abtastrate pro Schritt; der Rest (Filterflanken) wird verworfen",
+    );
+    w.slider(
+        ui,
+        egui::Slider::new(&mut s.usable, 0.3..=0.95)
+            .step_by(0.05)
+            .suffix(" × Rate"),
+    );
+    ui.end_row();
+    ui.label("Einschwingzeit");
+    w.slider(
+        ui,
+        egui::Slider::new(&mut s.settle_ms, 0.0..=20.0)
+            .step_by(0.1)
+            .suffix(" ms"),
+    );
+    ui.end_row();
+    ui.label("Max. Sweeps/s")
+        .on_hover_text("0 = so schnell wie möglich (kostet ein Vielfaches an CPU)");
+    w.slider(ui, egui::Slider::new(&mut s.max_rate, 0..=200));
+    ui.end_row();
 }
 
 /// Zeilen „Adresse“, „Token“, „Zertifikat“ (nativ) und „Verbindung“ für die Server-Verbindung
-fn server_conn_rows(ui: &mut egui::Ui, r: &mut crate::remote::Remote, running: bool) {
+fn server_conn_rows(ui: &mut egui::Ui, r: &mut crate::remote::Remote, running: bool, w: &ColW) {
     let mut changed = false;
     ui.label("Adresse");
+    let tw = w.text_w(ui);
     let resp = ui
         .add(
             egui::TextEdit::singleline(&mut r.addr)
                 .hint_text(format!("host:{}", crate::proto::DEFAULT_PORT))
-                .desired_width(140.0),
+                .desired_width(tw),
         )
         .on_hover_text(
             "Rechner mit „wifidiver --server“, z.B. 192.168.1.5 oder host:8090\n\
@@ -1885,12 +2101,13 @@ fn server_conn_rows(ui: &mut egui::Ui, r: &mut crate::remote::Remote, running: b
     changed |= resp.lost_focus();
     ui.end_row();
     ui.label("Token");
+    let tw = w.text_w(ui);
     let resp = ui
         .add(
             egui::TextEdit::singleline(&mut r.token)
                 .password(true)
                 .hint_text("aus der Ausgabe des Servers")
-                .desired_width(140.0),
+                .desired_width(tw),
         )
         .on_hover_text("Steht beim Start des Servers in der Ausgabe (und in ~/.local/share/wifidiver/server-token)");
     changed |= resp.lost_focus();
@@ -1964,6 +2181,7 @@ fn served_by_server() -> Option<(String, Option<String>)> {
     Some((format!("{scheme}://{host}{}", crate::proto::WS_PATH), token))
 }
 
+/// Zweispaltiges Raster Beschriftung | Wert
 fn grid(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
     egui::Grid::new(id)
         .num_columns(2)
