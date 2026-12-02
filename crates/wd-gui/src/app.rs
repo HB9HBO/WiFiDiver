@@ -508,7 +508,8 @@ impl WdApp {
         });
         ui.horizontal(|ui| {
             ui.label("Schwelle über Rauschen");
-            ui.add(
+            value_field(
+                ui,
                 egui::DragValue::new(&mut self.cfg.detect_thr)
                     .range(4.0..=30.0)
                     .speed(0.2)
@@ -951,7 +952,15 @@ impl WdApp {
                 ui.label(name);
                 ui.horizontal(|ui| {
                     let v = if upper { &mut hi } else { &mut lo };
-                    ui.add(egui::Slider::new(v, f0..=f1).step_by(1.0).suffix(" MHz"));
+                    let rail = rail_w(ui);
+                    value_slider(
+                        ui,
+                        egui::Slider::new(v, f0..=f1)
+                            .step_by(1.0)
+                            .fixed_decimals(0)
+                            .suffix(" MHz"),
+                        rail,
+                    );
                     let tip = if upper { "oberer Rand" } else { "unterer Rand" };
                     if ui
                         .small_button("<")
@@ -1135,10 +1144,13 @@ impl WdApp {
             }
             ui.label("Intervall");
             let mut iv = w.cfg.interval_s;
-            ui.add(
+            let rail = rail_w(ui);
+            value_slider(
+                ui,
                 egui::Slider::new(&mut iv, 1.0..=60.0)
                     .step_by(1.0)
                     .suffix(" s"),
+                rail,
             );
             if iv != w.cfg.interval_s {
                 w.set_interval(iv);
@@ -1146,9 +1158,12 @@ impl WdApp {
             ui.end_row();
             ui.label("Transparenz");
             let mut t = 1.0 - w.cfg.ap_alpha;
-            ui.add(
+            let rail = rail_w(ui);
+            value_slider(
+                ui,
                 egui::Slider::new(&mut t, 0.0..=1.0)
                     .custom_formatter(|v, _| format!("{:.0} %", v * 100.0)),
+                rail,
             )
             .on_hover_text(
                 "Transparenz der WLAN-Kanäle im Spektrum: 0 % = volle Stärke, 100 % = ausgeblendet",
@@ -1232,17 +1247,22 @@ impl WdApp {
             ui.label("  Mittelung").on_hover_text(
                 "Glättet das Live-Spektrum über mehrere Sweeps (0 % = aus, 100 % = Mittel über ca. 10 Sweeps)",
             );
-            ui.add(
+            let rail = rail_w(ui);
+            value_slider(
+                ui,
                 egui::Slider::new(&mut c.live_avg, 0.0..=100.0)
                     .step_by(5.0)
                     .custom_formatter(|v, _| format!("{v:.0} %")),
+                rail,
             );
             ui.end_row();
             ui.label("  Füllung")
                 .on_hover_text("Fläche unter der Live-Kurve; 0 % = keine Füllung");
-            ui.add(
+            value_slider(
+                ui,
                 egui::Slider::new(&mut c.fill_alpha, 0.0..=0.8)
                     .custom_formatter(|v, _| format!("{:.0} %", v * 100.0)),
+                rail,
             );
             c.fill = c.fill_alpha > 0.005;
             ui.end_row();
@@ -1256,31 +1276,10 @@ impl WdApp {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut c.show_avg, "");
                 ui.color_edit_button_srgb(&mut c.color_avg);
-                if ui
-                    .small_button("Standardfarben")
-                    .on_hover_text("Farben der Kurven zurücksetzen")
-                    .clicked()
-                {
-                    let d = Settings::default();
-                    (c.color_live, c.color_peak, c.color_avg) =
-                        (d.color_live, d.color_peak, d.color_avg);
-                }
             });
             ui.end_row();
             ui.label("Pegelbereich");
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::DragValue::new(&mut self.spectrum.lo_db)
-                        .range(-160.0..=0.0)
-                        .suffix(" dB"),
-                );
-                ui.label("…");
-                ui.add(
-                    egui::DragValue::new(&mut self.spectrum.hi_db)
-                        .range(-150.0..=30.0)
-                        .suffix(" dB"),
-                );
-            });
+            db_range(ui, &mut self.spectrum.lo_db, &mut self.spectrum.hi_db);
             ui.end_row();
             ui.label("Pegel-Offset").on_hover_text(
                 "Wird zu den SDR-Werten addiert, um sie grob auf dBm zu kalibrieren (gilt je Quelle)",
@@ -1288,22 +1287,17 @@ impl WdApp {
             let key = self.src.offset_key().to_string();
             let key = key.as_str();
             let mut off = c.offset_for(key);
-            ui.horizontal(|ui| {
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut off)
-                            .range(-200.0..=200.0)
-                            .speed(0.5)
-                            .suffix(" dB"),
-                    )
-                    .changed()
-                {
-                    c.offsets.insert(key.into(), off);
-                }
-                if c.offsets.contains_key(key) && ui.small_button("Standard").clicked() {
-                    c.offsets.remove(key);
-                }
-            });
+            if value_field(
+                ui,
+                egui::DragValue::new(&mut off)
+                    .range(-200.0..=200.0)
+                    .speed(0.5)
+                    .suffix(" dB"),
+            )
+            .changed()
+            {
+                c.offsets.insert(key.into(), off);
+            }
             ui.end_row();
             ui.label("Auto-Pegel").on_hover_text(
                 "Spektrum und Wasserfall auf Rauschboden und stärkste Signale einstellen",
@@ -1338,26 +1332,17 @@ impl WdApp {
             ui.label("Zeilen").on_hover_text(
                 "Länge des Verlaufs; eine Zeile je 40 ms. Ändern leert den Wasserfall.",
             );
-            ui.add(
+            let rail = rail_w(ui);
+            value_slider(
+                ui,
                 egui::Slider::new(&mut c.wf_rows, WF_ROWS_MIN..=WF_ROWS_MAX)
                     .logarithmic(true)
                     .custom_formatter(|v, _| format!("{v:.0} ({:.0} s)", v * ROW_INTERVAL)),
+                rail,
             );
             ui.end_row();
             ui.label("Farben");
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::DragValue::new(&mut self.waterfall.lo_db)
-                        .range(-160.0..=0.0)
-                        .suffix(" dB"),
-                );
-                ui.label("…");
-                ui.add(
-                    egui::DragValue::new(&mut self.waterfall.hi_db)
-                        .range(-150.0..=30.0)
-                        .suffix(" dB"),
-                );
-            });
+            db_range(ui, &mut self.waterfall.lo_db, &mut self.waterfall.hi_db);
             ui.end_row();
         });
         if self.waterfall.hi_db < self.waterfall.lo_db + 5.0 {
@@ -1800,14 +1785,11 @@ impl ColW {
     /// Schieberegler; die Schiene passt sich der Breite der Seitenleiste an, damit Schiene und
     /// Wert immer hineinpassen
     fn slider(&mut self, ui: &mut egui::Ui, s: egui::Slider) -> egui::Response {
-        // Platz für den Wert rechts daneben (z.B. „30.72 MS/s“)
-        let rail = (ui.available_width() - 95.0).clamp(50.0, 150.0);
+        // Platz für das Wertfeld rechts daneben
+        let rail =
+            (ui.available_width() - VALUE_W - ui.spacing().item_spacing.x - 2.0).clamp(50.0, 150.0);
         self.rail = rail;
-        let old = ui.spacing().slider_width;
-        ui.spacing_mut().slider_width = rail;
-        let r = ui.add(s);
-        ui.spacing_mut().slider_width = old;
-        self.track(r)
+        self.track(value_slider(ui, s, rail))
     }
 
     /// Breite eines Textfelds, das in der Zelle an der aktuellen Position beginnt
@@ -2179,6 +2161,50 @@ fn served_by_server() -> Option<(String, Option<String>)> {
         let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&path));
     }
     Some((format!("{scheme}://{host}{}", crate::proto::WS_PATH), token))
+}
+
+/// Feste Breite der Wertfelder (Wert neben dem Schieberegler, dB-Felder): verstellte Werte
+/// ändern so nie die Grösse
+const VALUE_W: f32 = 84.0;
+/// Breite des „…“ zwischen zwei Wertfeldern
+const DOTS_W: f32 = 16.0;
+
+/// Länge der Schiene, damit „[Wert] … [Wert]“ darunter links und rechts bündig mit dem
+/// Schieberegler abschliesst
+fn rail_w(ui: &egui::Ui) -> f32 {
+    VALUE_W + DOTS_W + ui.spacing().item_spacing.x
+}
+
+/// Schieberegler mit Schiene `rail` und Wertfeld fester Breite
+fn value_slider(ui: &mut egui::Ui, s: egui::Slider, rail: f32) -> egui::Response {
+    let old = ui.spacing().clone();
+    ui.spacing_mut().slider_width = rail;
+    ui.spacing_mut().interact_size.x = VALUE_W;
+    let r = ui.add(s);
+    *ui.spacing_mut() = old;
+    r
+}
+
+/// Zahlenfeld fester Breite
+fn value_field(ui: &mut egui::Ui, d: egui::DragValue) -> egui::Response {
+    let h = ui.spacing().interact_size.y;
+    ui.add(d.min_size(egui::vec2(VALUE_W, h)))
+}
+
+/// Pegelbereich „[unten] … [oben]“ in dB
+fn db_range(ui: &mut egui::Ui, lo: &mut f32, hi: &mut f32) {
+    ui.horizontal(|ui| {
+        value_field(
+            ui,
+            egui::DragValue::new(lo).range(-160.0..=0.0).suffix(" dB"),
+        );
+        let h = ui.spacing().interact_size.y;
+        ui.add_sized([DOTS_W, h], egui::Label::new("…"));
+        value_field(
+            ui,
+            egui::DragValue::new(hi).range(-150.0..=30.0).suffix(" dB"),
+        );
+    });
 }
 
 /// Zweispaltiges Raster Beschriftung | Wert
