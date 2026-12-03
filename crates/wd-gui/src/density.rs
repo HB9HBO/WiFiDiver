@@ -1,7 +1,7 @@
-//! Dichte-Darstellung des Spektrums (ähnlich Ekahau): jeder Sweep füllt die Fläche vom Boden
-//! bis zu seinem Wert. Die Farbe eines Punkts zeigt, welcher Anteil der letzten Sweeps
-//! mindestens diesen Pegel erreicht hat – fast immer = rot (Rauschboden), oft = gelb,
-//! selten = grün. Ältere Sweeps verblassen mit der Nachleuchtzeit.
+//! Dichte-Darstellung des Spektrums (ähnlich Ekahau/Chanalyzer): jeder Sweep zählt bei seinem
+//! Pegel. Die Farbe eines Punkts zeigt, wie oft dieser Pegel bei dieser Frequenz in letzter Zeit
+//! gemessen wurde – sehr oft = rot (z.B. der Rauschboden), oft = gelb, selten = grün.
+//! Ältere Sweeps verblassen mit der Nachleuchtzeit.
 //!
 //! Gespeichert wird je Rasterpunkt ein Histogramm über feste dB-Stufen (unabhängig vom
 //! angezeigten Pegelbereich); die Textur wird nur neu berechnet, wenn Daten dazugekommen sind.
@@ -21,8 +21,10 @@ const DB_LO: f32 = -140.0;
 const H: usize = (DB_HI - DB_LO) as usize;
 /// Auflösung der Farbtabelle (Anteil 0..1)
 const LUT_N: usize = 2048;
-/// Anteile unter diesem Wert bleiben durchsichtig
-const P_MIN: f32 = 0.004;
+/// Anteil der Sweeps je Stufe: darunter durchsichtig …
+const P_MIN: f32 = 0.003;
+/// … ab hier ganz rot (Rauschboden verteilt sich über einige dB)
+const P_MAX: f32 = 0.25;
 
 const OPTIONS: TextureOptions = TextureOptions {
     magnification: TextureFilter::Linear,
@@ -97,7 +99,7 @@ impl Density {
         let n = self.n;
         self.pixels.clear();
         self.pixels.resize(n * H, Color32::TRANSPARENT);
-        let scale = (LUT_N - 1) as f32;
+        let scale = (LUT_N - 1) as f32 / P_MAX;
         for (i, col) in self.hist.as_chunks_mut::<H>().0.iter_mut().enumerate() {
             let mut total = 0.0;
             for h in col.iter_mut() {
@@ -111,15 +113,11 @@ impl Density {
                 continue;
             }
             let inv = 1.0 / total;
-            // von oben nach unten: Anteil der Sweeps, die mindestens diese Stufe erreicht haben
-            let mut s = 0.0;
-            for b in (0..H).rev() {
-                s += col[b];
-                if s > 0.0 {
-                    let p = s * inv;
-                    if p >= P_MIN {
-                        self.pixels[(H - 1 - b) * n + i] = self.lut[(p * scale) as usize];
-                    }
+            for (b, &h) in col.iter().enumerate() {
+                let p = h * inv;
+                if p >= P_MIN {
+                    let k = ((p * scale) as usize).min(LUT_N - 1);
+                    self.pixels[(H - 1 - b) * n + i] = self.lut[k];
                 }
             }
         }
@@ -166,7 +164,7 @@ impl Density {
     }
 }
 
-/// Farbe je Anteil (logarithmisch): selten dunkelgrün → grün → gelb → orange → rot (immer)
+/// Farbe je Anteil (logarithmisch): selten dunkelgrün → grün → gelb → orange → rot (sehr oft)
 fn lut() -> Vec<Color32> {
     const STOPS: [(f32, [f32; 3]); 6] = [
         (0.00, [0.0, 110.0, 0.0]),
@@ -178,9 +176,9 @@ fn lut() -> Vec<Color32> {
     ];
     (0..LUT_N)
         .map(|k| {
-            let p = (k as f32 / (LUT_N - 1) as f32).max(1e-6);
-            // P_MIN … 1 → 0 … 1
-            let t = (1.0 - p.log10() / P_MIN.log10()).clamp(0.0, 1.0);
+            let p = (k as f32 / (LUT_N - 1) as f32 * P_MAX).max(1e-6);
+            // P_MIN … P_MAX → 0 … 1 (logarithmisch)
+            let t = ((p / P_MIN).log10() / (P_MAX / P_MIN).log10()).clamp(0.0, 1.0);
             let j = STOPS.iter().position(|s| s.0 >= t).unwrap_or(5).max(1);
             let (t0, c0) = STOPS[j - 1];
             let (t1, c1) = STOPS[j];
@@ -205,19 +203,16 @@ mod tests {
         for k in 0..100 {
             d.add(0, if k % 20 == 0 { -50.0 } else { -95.0 });
         }
-        let px = |db: f32| {
-            let b = (db - DB_LO) as usize;
+        let share = |db: f32| {
             let col = &d.hist[0..H];
-            let total: f32 = col.iter().sum();
-            let s: f32 = col[b..].iter().sum();
-            s / total
+            col[(db - DB_LO) as usize] / col.iter().sum::<f32>()
         };
-        assert!((px(-100.0) - 1.0).abs() < 1e-6); // unter dem Boden: alle
-        assert!((px(-60.0) - 0.05).abs() < 1e-6); // nur die Signal-Sweeps
-        assert_eq!(px(-40.0), 0.0);
+        assert!((share(-95.0) - 0.95).abs() < 1e-6);
+        assert!((share(-50.0) - 0.05).abs() < 1e-6);
+        assert_eq!(share(-100.0), 0.0); // unter dem Boden: nichts
         let red = d.lut[LUT_N - 1];
         assert!(red.r() > 200 && red.g() < 60);
-        let rare = d.lut[(0.05 * (LUT_N - 1) as f32) as usize];
+        let rare = d.lut[(0.01 / P_MAX * (LUT_N - 1) as f32) as usize];
         assert!(rare.g() > rare.r(), "seltene Werte grünlich: {rare:?}");
     }
 }
