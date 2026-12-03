@@ -7,6 +7,11 @@ use wd_core::{Band, e310::E310Settings, hackrf::HackrfSettings, uhd::UhdSettings
 
 use crate::wifi::WifiSettings;
 
+/// Abfall der Live-Kurve: ab diesem Wert (dB/s) sofort, d.h. ohne Nachleuchten
+pub const DECAY_INSTANT: f32 = 100.0;
+/// langsamster einstellbarer Abfall in dB/s
+pub const DECAY_MIN: f32 = 1.0;
+
 /// Pegelbereiche einer Darstellung (je Band gespeichert)
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Levels {
@@ -49,8 +54,8 @@ pub struct Settings {
     pub ranges: BTreeMap<String, (f64, f64)>,
     pub side_panel: bool,
     pub show_live: bool,
-    /// Glättung des Live-Spektrums in % (0 = aus, 100 = Mittel über ca. 10 Sweeps)
-    pub live_avg: f32,
+    /// Abfall der Live-Kurve in dB/s (≥ `DECAY_INSTANT` = sofort)
+    pub live_decay: f32,
     /// Kurvenfarben (RGB)
     pub color_live: [u8; 3],
     pub color_peak: [u8; 3],
@@ -107,7 +112,7 @@ impl Default for Settings {
             ranges: BTreeMap::new(),
             side_panel: true,
             show_live: true,
-            live_avg: 0.0,
+            live_decay: DECAY_INSTANT,
             color_live: rgb(crate::spectrum::LIVE),
             color_peak: rgb(crate::spectrum::PEAK),
             color_avg: rgb(crate::spectrum::AVG),

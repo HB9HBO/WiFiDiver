@@ -28,6 +28,7 @@ const WF_ROWS_MIN: usize = 50;
 const WF_ROWS_MAX: usize = 2000;
 /// Auto-Pegel nach so vielen Sweeps nach dem Start
 const AUTO_LEVEL_SWEEPS: usize = 40;
+use crate::settings::{DECAY_INSTANT, DECAY_MIN};
 
 /// Startoptionen (Kommandozeile); gesetzte Werte haben Vorrang vor den gespeicherten.
 #[derive(Clone, Debug, Default)]
@@ -89,6 +90,12 @@ pub struct WdApp {
     wifi: Wifi,
     sweeps: Vec<Sweep>,
     live: Vec<f32>,
+    /// zuletzt gemessener Wert je Punkt (Ziel der abfallenden Live-Kurve)
+    target: Vec<f32>,
+    /// Maximum der Sweeps im aktuellen Bild
+    frame_max: Vec<f32>,
+    /// Zeitpunkt des letzten Abfall-Schritts
+    decay_t: f64,
     avg: Vec<f32>,
     peak: Vec<f32>,
     tick_max: Vec<f32>,
@@ -203,6 +210,9 @@ impl WdApp {
             wifi: Wifi::new(cfg.wifi.clone()),
             sweeps: Vec::new(),
             live: Vec::new(),
+            target: Vec::new(),
+            frame_max: Vec::new(),
+            decay_t: 0.0,
             avg: Vec::new(),
             peak: Vec::new(),
             tick_max: Vec::new(),
@@ -264,6 +274,8 @@ impl WdApp {
         let n = self.grid.n;
         for v in [
             &mut self.live,
+            &mut self.target,
+            &mut self.frame_max,
             &mut self.avg,
             &mut self.peak,
             &mut self.tick_max,
@@ -353,21 +365,12 @@ impl WdApp {
         let g0 = Instant::now();
         let mut sweeps = std::mem::take(&mut self.sweeps);
         self.src.poll(now, &mut sweeps);
-        // Glättung des Live-Spektrums: exponentielles Mittel in dB (wie gqrx/Python-Version)
-        let la = 1.0 / (1.0 + self.cfg.live_avg.clamp(0.0, 100.0) / 10.0);
         let off = self.offset;
         for s in &sweeps {
             self.grid.resample_max(s, &mut self.tmp);
             for i in 0..self.grid.n {
                 let v = self.tmp[i] + off;
-                let l = self.live[i];
-                self.live[i] = if la >= 1.0 || l.is_nan() {
-                    v
-                } else if v.is_nan() {
-                    l
-                } else {
-                    l + la * (v - l)
-                };
+                self.frame_max[i] = nan_max(self.frame_max[i], v);
                 self.tick_max[i] = nan_max(self.tick_max[i], v);
                 self.peak[i] = nan_max(self.peak[i], v);
                 let a = self.avg[i];
@@ -375,6 +378,7 @@ impl WdApp {
             }
             self.tick_has_data = true;
         }
+        self.decay_live(now, !sweeps.is_empty());
         if let Some(n) = self.auto_level_in {
             let n = n.saturating_sub(sweeps.len());
             self.auto_level_in = if n == 0 {
@@ -406,6 +410,28 @@ impl WdApp {
             self.next_row += ROW_INTERVAL;
         }
         self.stats.gen_s += g0.elapsed().as_secs_f64();
+    }
+
+    /// Live-Kurve: steigt sofort auf neue Werte, fällt höchstens mit `live_decay` dB/s
+    /// zum zuletzt gemessenen Wert zurück (zeitbasiert, unabhängig von der Sweep-Rate).
+    fn decay_live(&mut self, now: f64, fresh: bool) {
+        let rate = self.cfg.live_decay;
+        let dt = (now - self.decay_t).max(0.0) as f32;
+        self.decay_t = now;
+        if fresh {
+            for (t, m) in self.target.iter_mut().zip(self.frame_max.iter_mut()) {
+                if !m.is_nan() {
+                    *t = *m;
+                }
+                *m = f32::NAN;
+            }
+        }
+        // sofort: nur bei neuen Daten etwas zu tun
+        if rate >= DECAY_INSTANT && !fresh {
+            return;
+        }
+        let drop = if rate >= DECAY_INSTANT { f32::INFINITY } else { rate * dt };
+        decay_step(&mut self.live, &self.target, drop);
     }
 
     /// Pegel aus dem Mittelwert: Wasserfall vom Rauschboden bis knapp über die stärksten Signale.
@@ -1243,15 +1269,30 @@ impl WdApp {
                 ui.color_edit_button_srgb(&mut c.color_live);
             });
             ui.end_row();
-            ui.label("  Mittelung").on_hover_text(
-                "Glättet das Live-Spektrum über mehrere Sweeps (0 % = aus, 100 % = Mittel über ca. 10 Sweeps)",
+            ui.label("  Abfall").on_hover_text(
+                "Wie schnell die Live-Kurve nach einem Signal wieder zurückgeht (dB pro Sekunde); \
+                 neue, höhere Werte erscheinen immer sofort. Ganz links: sofort zurück",
             );
             let rail = rail_w(ui);
             value_slider(
                 ui,
-                egui::Slider::new(&mut c.live_avg, 0.0..=100.0)
-                    .step_by(5.0)
-                    .custom_formatter(|v, _| format!("{v:.0} %")),
+                egui::Slider::new(&mut c.live_decay, DECAY_INSTANT..=DECAY_MIN)
+                    .logarithmic(true)
+                    .custom_formatter(|v, _| {
+                        if v >= DECAY_INSTANT as f64 {
+                            "sofort".into()
+                        } else {
+                            format!("{v:.0} dB/s")
+                        }
+                    })
+                    .custom_parser(|t| {
+                        let t = t.trim().trim_end_matches("dB/s").trim();
+                        if t.eq_ignore_ascii_case("sofort") {
+                            Some(DECAY_INSTANT as f64)
+                        } else {
+                            t.parse().ok()
+                        }
+                    }),
                 rail,
             );
             ui.end_row();
@@ -1419,6 +1460,7 @@ impl WdApp {
             self.offset = off;
             for v in [
                 &mut self.live,
+                &mut self.target,
                 &mut self.avg,
                 &mut self.peak,
                 &mut self.tick_max,
@@ -2179,6 +2221,16 @@ fn served_by_server() -> Option<(String, Option<String>)> {
 
 /// Feste Breite der Wertfelder (Wert neben dem Schieberegler, dB-Felder): verstellte Werte
 /// ändern so nie die Grösse
+/// Ein Abfall-Schritt: höhere Zielwerte sofort, sonst höchstens um `drop` dB Richtung Ziel.
+fn decay_step(live: &mut [f32], target: &[f32], drop: f32) {
+    for (l, &t) in live.iter_mut().zip(target) {
+        if t.is_nan() {
+            continue;
+        }
+        *l = if l.is_nan() || t >= *l { t } else { t.max(*l - drop) };
+    }
+}
+
 const VALUE_W: f32 = 84.0;
 /// Breite des „…“ zwischen zwei Wertfeldern
 const DOTS_W: f32 = 16.0;
@@ -2282,4 +2334,28 @@ fn ap_range(center: f64, width: u32) -> (f64, f64) {
     let w = width.max(20) as f64;
     let m = (w * 0.25).max(5.0);
     (center - w / 2.0 - m, center + w / 2.0 + m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decay_step;
+
+    #[test]
+    fn decay_rises_instantly_and_falls_slowly() {
+        let mut live = vec![f32::NAN, -80.0, -40.0, -50.0];
+        let target = [-60.0, -50.0, -90.0, f32::NAN];
+        decay_step(&mut live, &target, 5.0);
+        // leer → Ziel, höher → sofort, tiefer → nur 5 dB, kein Ziel → bleibt
+        assert_eq!(live[0], -60.0);
+        assert_eq!(live[1], -50.0);
+        assert_eq!(live[2], -45.0);
+        assert_eq!(live[3], -50.0);
+        // nie unter das Ziel
+        decay_step(&mut live, &target, 100.0);
+        assert_eq!(live[2], -90.0);
+        // sofort
+        let mut l = vec![-40.0];
+        decay_step(&mut l, &[-90.0], f32::INFINITY);
+        assert_eq!(l[0], -90.0);
+    }
 }

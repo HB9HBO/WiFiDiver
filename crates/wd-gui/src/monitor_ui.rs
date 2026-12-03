@@ -1043,13 +1043,15 @@ mod tests {
             if frame % 3 == 0 {
                 m.snap = Some(snap(frame));
             }
-            let out = ctx.run_ui(input, |ui| {
+            let mut out = ctx.run_ui(input, |ui| {
                 let rect = ui.available_rect_before_wrap();
                 let mut child =
                     ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(*ui.layout()));
                 child.set_clip_rect(rect);
                 m.ui(&mut child, &mut cfg, &[], &HashMap::new());
             });
+            // ohne Renderer: Texturänderungen verwerfen (sonst Debug-Assert in epaint)
+            out.textures_delta.clear();
             // ganz sichtbar = Zeile (20 px) nicht beschnitten
             let full = |mac: &str| {
                 out.shapes.iter().any(|s| {

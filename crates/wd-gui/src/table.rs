@@ -184,7 +184,7 @@ mod tests {
                     source: egui::MouseWheelSource::Wheel,
                 });
             }
-            let out = ctx.run_ui(input, |ui| {
+            let mut out = ctx.run_ui(input, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     let mut rows: Vec<Vec<Cell>> = (0..200)
                         .map(|i| {
@@ -200,6 +200,8 @@ mod tests {
                     show(ui, "t", &cols, &mut rows, &mut sort, |_| false);
                 });
             });
+            // ohne Renderer: Texturänderungen verwerfen (sonst Debug-Assert in epaint)
+            out.textures_delta.clear();
             found = out.shapes.iter().any(
                 |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "ZEILE000"),
             );
