@@ -1277,7 +1277,7 @@ impl WdApp {
             value_slider(
                 ui,
                 egui::Slider::new(&mut c.live_decay, DECAY_INSTANT..=DECAY_MIN)
-                    .logarithmic(true)
+                    .step_by(1.0)
                     .custom_formatter(|v, _| {
                         if v >= DECAY_INSTANT as f64 {
                             "sofort".into()
