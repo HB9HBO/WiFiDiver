@@ -1,6 +1,7 @@
 //! WifiDiver-Oberfläche (egui). Derselbe Code läuft nativ und als WebAssembly im Browser.
 
 pub mod app;
+pub mod density;
 pub mod history;
 pub mod monitor_ui;
 pub mod proto;

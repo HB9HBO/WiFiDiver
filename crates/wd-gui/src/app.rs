@@ -29,6 +29,7 @@ const WF_ROWS_MAX: usize = 2000;
 /// Auto-Pegel nach so vielen Sweeps nach dem Start
 const AUTO_LEVEL_SWEEPS: usize = 40;
 use crate::settings::{DECAY_INSTANT, DECAY_MIN};
+use crate::density::Density;
 
 /// Startoptionen (Kommandozeile); gesetzte Werte haben Vorrang vor den gespeicherten.
 #[derive(Clone, Debug, Default)]
@@ -102,6 +103,7 @@ pub struct WdApp {
     tick_has_data: bool,
     tmp: Vec<f32>,
     spectrum: Spectrum,
+    density: Density,
     waterfall: Waterfall,
     /// Sweeps bis zum automatischen Pegel (None = erledigt)
     auto_level_in: Option<usize>,
@@ -219,6 +221,7 @@ impl WdApp {
             tick_has_data: false,
             tmp: Vec::new(),
             spectrum,
+            density: Density::default(),
             waterfall: Waterfall::new(grid, cfg.wf_rows.clamp(WF_ROWS_MIN, WF_ROWS_MAX)),
             auto_level_in: None,
             t0: Instant::now(),
@@ -284,6 +287,7 @@ impl WdApp {
             v.clear();
             v.resize(n, f32::NAN);
         }
+        self.density.reset(n);
         self.tick_has_data = false;
     }
 
@@ -366,10 +370,14 @@ impl WdApp {
         let mut sweeps = std::mem::take(&mut self.sweeps);
         self.src.poll(now, &mut sweeps);
         let off = self.offset;
+        let density = self.cfg.density;
         for s in &sweeps {
             self.grid.resample_max(s, &mut self.tmp);
             for i in 0..self.grid.n {
                 let v = self.tmp[i] + off;
+                if density {
+                    self.density.add(i, v);
+                }
                 self.frame_max[i] = nan_max(self.frame_max[i], v);
                 self.tick_max[i] = nan_max(self.tick_max[i], v);
                 self.peak[i] = nan_max(self.peak[i], v);
@@ -1263,6 +1271,32 @@ impl WdApp {
         let mut auto = false;
         let c = &mut self.cfg;
         grid(ui, "spektrum", |ui| {
+            ui.label("Anzeige");
+            egui::ComboBox::from_id_salt("spektrum_anzeige")
+                .selected_text(if c.density { "Dichte" } else { "Kurve" })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut c.density, false, "Kurve");
+                    ui.selectable_value(&mut c.density, true, "Dichte")
+                        .on_hover_text(
+                            "Wie oft welcher Pegel vorkommt: rot = fast immer, \
+                             gelb = oft, grün = selten (ähnlich Ekahau)",
+                        );
+                });
+            ui.end_row();
+            if c.density {
+                ui.label("  Nachleuchten").on_hover_text(
+                    "Wie lange vergangene Sweeps in der Dichte sichtbar bleiben",
+                );
+                value_slider(
+                    ui,
+                    egui::Slider::new(&mut c.density_persist, 1.0..=30.0)
+                        .step_by(1.0)
+                        .fixed_decimals(0)
+                        .suffix(" s"),
+                    rail_w(ui),
+                );
+                ui.end_row();
+            }
             ui.label("Live");
             ui.horizontal(|ui| {
                 ui.checkbox(&mut c.show_live, "");
@@ -1296,16 +1330,19 @@ impl WdApp {
                 rail,
             );
             ui.end_row();
-            ui.label("  Füllung")
-                .on_hover_text("Fläche unter der Live-Kurve; 0 % = keine Füllung");
-            value_slider(
-                ui,
-                egui::Slider::new(&mut c.fill_alpha, 0.0..=0.8)
-                    .custom_formatter(|v, _| format!("{:.0} %", v * 100.0)),
-                rail,
-            );
-            c.fill = c.fill_alpha > 0.005;
-            ui.end_row();
+            // bei der Dichte keine Füllung (die Dichte ist selbst die Fläche)
+            if !c.density {
+                ui.label("  Füllung")
+                    .on_hover_text("Fläche unter der Live-Kurve; 0 % = keine Füllung");
+                value_slider(
+                    ui,
+                    egui::Slider::new(&mut c.fill_alpha, 0.0..=0.8)
+                        .custom_formatter(|v, _| format!("{:.0} %", v * 100.0)),
+                    rail,
+                );
+                c.fill = c.fill_alpha > 0.005;
+                ui.end_row();
+            }
             ui.label("Peak-Hold");
             ui.horizontal(|ui| {
                 ui.checkbox(&mut c.show_peak, "");
@@ -1444,7 +1481,8 @@ impl WdApp {
     fn apply_display(&mut self) {
         let c = &self.cfg;
         let col = |v: [u8; 3]| Color32::from_rgb(v[0], v[1], v[2]);
-        self.spectrum.fill = c.fill && c.fill_alpha > 0.005;
+        self.spectrum.fill = c.fill && c.fill_alpha > 0.005 && !c.density;
+        self.density.persist_s = c.density_persist;
         self.spectrum.fill_alpha = c.fill_alpha;
         self.spectrum.show_live = c.show_live;
         self.spectrum.live_color = col(c.color_live);
@@ -1470,6 +1508,7 @@ impl WdApp {
                 }
             }
             self.waterfall.shift(d);
+            self.density.reset(self.grid.n);
         }
     }
 
@@ -1516,6 +1555,12 @@ impl WdApp {
         self.refresh_overlays();
         let ovl_on = |k: &str| self.cfg.overlays.contains(k);
         spectrum::paint_overlay_regions(&painter, rect, &self.view, &self.ovls.1, ovl_on);
+        if self.cfg.density {
+            let now = self.now();
+            let lv = (self.spectrum.lo_db, self.spectrum.hi_db);
+            self.density
+                .paint(&ctx, &painter, rect, &self.view, &self.grid, lv, now);
+        }
         let traces = Traces {
             live: &self.live,
             avg: self.cfg.show_avg.then_some(&self.avg[..]),

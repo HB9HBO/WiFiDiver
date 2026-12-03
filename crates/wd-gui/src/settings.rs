@@ -56,6 +56,10 @@ pub struct Settings {
     pub show_live: bool,
     /// Abfall der Live-Kurve in dB/s (≥ `DECAY_INSTANT` = sofort)
     pub live_decay: f32,
+    /// Spektrum als Dichte (Häufigkeit der Pegel, ähnlich Ekahau) statt als Kurve
+    pub density: bool,
+    /// Nachleuchtzeit der Dichte in Sekunden
+    pub density_persist: f32,
     /// Kurvenfarben (RGB)
     pub color_live: [u8; 3],
     pub color_peak: [u8; 3],
@@ -113,6 +117,8 @@ impl Default for Settings {
             side_panel: true,
             show_live: true,
             live_decay: DECAY_INSTANT,
+            density: false,
+            density_persist: 5.0,
             color_live: rgb(crate::spectrum::LIVE),
             color_peak: rgb(crate::spectrum::PEAK),
             color_avg: rgb(crate::spectrum::AVG),
