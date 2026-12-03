@@ -3,8 +3,9 @@
 //! gemessen wurde – sehr oft = rot (z.B. der Rauschboden), oft = gelb, selten = grün.
 //! Ältere Sweeps verblassen mit der Nachleuchtzeit.
 //!
-//! Gespeichert wird je Rasterpunkt ein Histogramm über feste dB-Stufen (unabhängig vom
-//! angezeigten Pegelbereich); die Textur wird nur neu berechnet, wenn Daten dazugekommen sind.
+//! Gespeichert wird je Rasterpunkt ein Histogramm über den angezeigten Pegelbereich (H Stufen;
+//! ändert sich der Bereich, beginnt es neu). Werte ausserhalb zählen nur zur Anzahl Sweeps.
+//! Die Textur wird nur neu berechnet, wenn Daten dazugekommen sind.
 
 use eframe::egui::{
     Color32, ColorImage, Context, Mesh, Painter, Pos2, Rect, TextureFilter, TextureHandle,
@@ -14,14 +15,11 @@ use wd_core::Grid;
 
 use crate::view::FreqView;
 
-/// oberste und unterste Stufe in dB (Werte ausserhalb landen in der Randstufe)
-const DB_HI: f32 = 10.0;
-const DB_LO: f32 = -140.0;
-/// Anzahl Stufen à 1 dB
-const H: usize = (DB_HI - DB_LO) as usize;
+/// Anzahl Pegelstufen über den angezeigten Bereich
+const H: usize = 160;
 /// Auflösung der Farbtabelle (Anteil 0..1)
 const LUT_N: usize = 2048;
-/// Anteil der Sweeps je Stufe: darunter durchsichtig …
+/// Anteil der Sweeps je dB: darunter durchsichtig …
 const P_MIN: f32 = 0.003;
 /// … ab hier ganz rot (Rauschboden verteilt sich über einige dB)
 const P_MAX: f32 = 0.25;
@@ -37,6 +35,11 @@ pub struct Density {
     n: usize,
     /// Treffer je Rasterpunkt und Stufe, spaltenweise (`i * H + stufe`), mit Nachleuchten gewichtet
     hist: Vec<f32>,
+    /// Anzahl Sweeps je Rasterpunkt (auch ausserhalb des Bereichs), gleich gewichtet
+    tot: Vec<f32>,
+    /// Pegelbereich des Histogramms
+    lo_db: f32,
+    hi_db: f32,
     pixels: Vec<Color32>,
     tex: Option<TextureHandle>,
     lut: Vec<Color32>,
@@ -51,6 +54,9 @@ impl Default for Density {
         Self {
             n: 0,
             hist: Vec::new(),
+            tot: Vec::new(),
+            lo_db: -105.0,
+            hi_db: -25.0,
             pixels: Vec::new(),
             tex: None,
             lut: lut(),
@@ -67,6 +73,8 @@ impl Density {
         self.n = n;
         self.hist.clear();
         self.hist.resize(n * H, 0.0);
+        self.tot.clear();
+        self.tot.resize(n, 0.0);
         self.tex = None;
         self.dirty = true;
         self.last_t = f64::NAN;
@@ -78,9 +86,12 @@ impl Density {
         if db.is_nan() || i >= self.n {
             return;
         }
-        let b = ((db - DB_LO) as usize).min(H - 1); // negative → 0 (as usize sättigt)
-        self.hist[i * H + b] += 1.0;
+        self.tot[i] += 1.0;
         self.dirty = true;
+        let b = (db - self.lo_db) / (self.hi_db - self.lo_db) * H as f32;
+        if (0.0..H as f32).contains(&b) {
+            self.hist[i * H + b as usize] += 1.0;
+        }
     }
 
     /// Nachleuchten anwenden und Farben berechnen (nur wenn neue Daten da sind)
@@ -100,19 +111,20 @@ impl Density {
         self.pixels.clear();
         self.pixels.resize(n * H, Color32::TRANSPARENT);
         let scale = (LUT_N - 1) as f32 / P_MAX;
-        for (i, col) in self.hist.as_chunks_mut::<H>().0.iter_mut().enumerate() {
-            let mut total = 0.0;
-            for h in col.iter_mut() {
-                *h *= k;
-                if *h < 1e-3 {
-                    *h = 0.0;
-                }
-                total += *h;
-            }
-            if total <= 0.0 {
+        let step_db = (self.hi_db - self.lo_db) / H as f32;
+        let cols = self.hist.as_chunks_mut::<H>().0.iter_mut();
+        for (i, (col, tot)) in cols.zip(self.tot.iter_mut()).enumerate() {
+            *tot *= k;
+            if *tot < 1e-3 {
+                *tot = 0.0;
+                col.fill(0.0);
                 continue;
             }
-            let inv = 1.0 / total;
+            for h in col.iter_mut() {
+                *h *= k;
+            }
+            // Anteil je dB, damit die Farben nicht von der Stufenhöhe abhängen
+            let inv = 1.0 / (*tot * step_db);
             for (b, &h) in col.iter().enumerate() {
                 let p = h * inv;
                 if p >= P_MIN {
@@ -128,7 +140,7 @@ impl Density {
         }
     }
 
-    /// Zeichnen; `lo_db..hi_db` ist der Pegelbereich des Spektrums.
+    /// Zeichnen; `lo_db..hi_db` ist der Pegelbereich des Spektrums (geändert: Histogramm neu).
     #[allow(clippy::too_many_arguments)]
     pub fn paint(
         &mut self,
@@ -140,24 +152,30 @@ impl Density {
         (lo_db, hi_db): (f32, f32),
         now: f64,
     ) {
+        if hi_db <= lo_db {
+            return;
+        }
+        if (lo_db, hi_db) != (self.lo_db, self.hi_db) {
+            (self.lo_db, self.hi_db) = (lo_db, hi_db);
+            self.reset(self.n);
+        }
         self.update(ctx, now);
         let Some(tex) = &self.tex else { return };
         let f_lo = view.lo.max(grid.lo_mhz);
         let f_hi = view.hi.min(grid.hi_mhz);
-        if f_hi <= f_lo || hi_db <= lo_db {
+        if f_hi <= f_lo {
             return;
         }
         let gspan = grid.hi_mhz - grid.lo_mhz;
         let u0 = ((f_lo - grid.lo_mhz) / gspan) as f32;
         let u1 = ((f_hi - grid.lo_mhz) / gspan) as f32;
-        let v = |db: f32| (DB_HI - db) / (DB_HI - DB_LO);
         let mut mesh = Mesh::with_texture(tex.id());
         mesh.add_rect_with_uv(
             Rect::from_min_max(
                 pos2(view.x_of(f_lo, rect), rect.top()),
                 pos2(view.x_of(f_hi, rect), rect.bottom()),
             ),
-            Rect::from_min_max(Pos2::new(u0, v(hi_db)), Pos2::new(u1, v(lo_db))),
+            Rect::from_min_max(Pos2::new(u0, 0.0), Pos2::new(u1, 1.0)),
             Color32::WHITE,
         );
         painter.with_clip_rect(rect).add(mesh);
@@ -203,13 +221,18 @@ mod tests {
         for k in 0..100 {
             d.add(0, if k % 20 == 0 { -50.0 } else { -95.0 });
         }
+        // Bereich -105…-25 dB, 0.5 dB je Stufe
         let share = |db: f32| {
-            let col = &d.hist[0..H];
-            col[(db - DB_LO) as usize] / col.iter().sum::<f32>()
+            let b = ((db + 105.0) * 2.0) as usize;
+            d.hist[b] / d.tot[0]
         };
         assert!((share(-95.0) - 0.95).abs() < 1e-6);
         assert!((share(-50.0) - 0.05).abs() < 1e-6);
         assert_eq!(share(-100.0), 0.0); // unter dem Boden: nichts
+        // ausserhalb des Bereichs: nur gezählt
+        d.add(0, -150.0);
+        assert_eq!(d.tot[0], 101.0);
+        assert_eq!(d.hist.iter().sum::<f32>(), 100.0);
         let red = d.lut[LUT_N - 1];
         assert!(red.r() > 200 && red.g() < 60);
         let rare = d.lut[(0.01 / P_MAX * (LUT_N - 1) as f32) as usize];
