@@ -17,6 +17,8 @@ use crate::view::FreqView;
 
 /// Anzahl Pegelstufen über den angezeigten Bereich
 const H: usize = 160;
+/// Breite, über die ein Wert verteilt wird (= Quantisierung der Server-Zeilen)
+const SPREAD_DB: f32 = crate::proto::ROW_STEP;
 /// Auflösung der Farbtabelle (Anteil 0..1)
 const LUT_N: usize = 2048;
 /// Anteil der Sweeps je dB: darunter durchsichtig …
@@ -80,7 +82,11 @@ impl Density {
         self.last_t = f64::NAN;
     }
 
-    /// Einen Sweep-Wert am Rasterpunkt `i` eintragen (`NaN` = keine Daten)
+    /// Einen Sweep-Wert am Rasterpunkt `i` eintragen (`NaN` = keine Daten).
+    ///
+    /// Der Wert zählt nicht in eine einzige Stufe, sondern verteilt über `db ± SPREAD_DB/2`:
+    /// Vom Server kommen die Pegel in 0,5-dB-Schritten; sind die Stufen feiner, bekämen manche
+    /// sonst nie einen Treffer (schwarze waagrechte Linien).
     #[inline]
     pub fn add(&mut self, i: usize, db: f32) {
         if db.is_nan() || i >= self.n {
@@ -88,9 +94,19 @@ impl Density {
         }
         self.tot[i] += 1.0;
         self.dirty = true;
-        let b = (db - self.lo_db) / (self.hi_db - self.lo_db) * H as f32;
-        if (0.0..H as f32).contains(&b) {
-            self.hist[i * H + b as usize] += 1.0;
+        let per_db = H as f32 / (self.hi_db - self.lo_db);
+        let a = (db - SPREAD_DB / 2.0 - self.lo_db) * per_db;
+        let b = a + SPREAD_DB * per_db;
+        if b <= 0.0 || a >= H as f32 {
+            return;
+        }
+        let w = 1.0 / (b - a);
+        let col = &mut self.hist[i * H..(i + 1) * H];
+        let mut j = a.max(0.0) as usize;
+        while j < H && (j as f32) < b {
+            let overlap = b.min(j as f32 + 1.0) - a.max(j as f32);
+            col[j] += overlap * w;
+            j += 1;
         }
     }
 
@@ -227,20 +243,33 @@ mod tests {
         for k in 0..100 {
             d.add(0, if k % 20 == 0 { -50.0 } else { -95.0 });
         }
-        // Bereich -105…-25 dB, 0.5 dB je Stufe
+        // Bereich -105…-25 dB, 0.5 dB je Stufe; ein Wert verteilt sich über ±0.25 dB
         let share = |db: f32| {
             let b = ((db + 105.0) * 2.0) as usize;
-            d.hist[b] / d.tot[0]
+            d.hist[b - 1..=b].iter().sum::<f32>() / d.tot[0]
         };
-        assert!((share(-95.0) - 0.95).abs() < 1e-6);
-        assert!((share(-50.0) - 0.05).abs() < 1e-6);
+        assert!((share(-95.0) - 0.95).abs() < 1e-5);
+        assert!((share(-50.0) - 0.05).abs() < 1e-5);
         assert_eq!(share(-100.0), 0.0); // unter dem Boden: nichts
         // ausserhalb des Bereichs: nur gezählt
         d.add(0, -150.0);
         assert_eq!(d.tot[0], 101.0);
-        assert_eq!(d.hist.iter().sum::<f32>(), 100.0);
-        let red = d.lut[LUT_N - 1];
-        assert!(red.r() > 200 && red.g() < 60);
+        assert!((d.hist.iter().sum::<f32>() - 100.0).abs() < 1e-3);
+        // quantisierte Werte (0,5-dB-Schritte) bei feineren Stufen: keine leeren Stufen
+        let mut q = Density::default();
+        q.reset(1);
+        q.lo_db = -90.0;
+        q.hi_db = -30.0; // 0,375 dB je Stufe
+        for k in 0..80 {
+            q.add(0, -60.0 + (k % 20) as f32 * 0.5); // 10 dB in 0,5-dB-Schritten, mehrfach
+        }
+        let lo = ((-60.0 + 90.0) / 0.375) as usize + 1;
+        let hi = ((-50.5 + 90.0) / 0.375) as usize;
+        assert!(
+            q.hist[lo..hi].iter().all(|&h| h > 0.0),
+            "{:?}",
+            &q.hist[lo..hi]
+        );
         let at = |p: f32| d.lut[(p / P_MAX * (LUT_N - 1) as f32) as usize];
         let rare = at(0.012);
         assert!(

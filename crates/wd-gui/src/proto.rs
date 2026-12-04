@@ -159,7 +159,7 @@ const ROW_MAGIC: u8 = b'R';
 const ROW_VERSION: u8 = 1;
 const ROW_HEADER: usize = 2 + 8 + 8 + 4 + 4;
 /// Stufe der Quantisierung (dB)
-const ROW_STEP: f32 = 0.5;
+pub const ROW_STEP: f32 = 0.5;
 
 /// Spektrumszeile (gleichmässiges Raster über `lo..hi`, Werte in dB, NaN = keine Daten) packen:
 /// Kopf, dann 1 Byte pro Wert (0 = keine Daten, sonst `base + (q − 1) · 0,5 dB`).
