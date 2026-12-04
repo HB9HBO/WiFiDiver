@@ -18,6 +18,22 @@ use wd_core::hackrf::{F_MAX_MHZ, F_MIN_MHZ, HackrfSettings, SweepParser};
 use crate::{SdrEvent, now_s};
 
 const PROGRAM: &str = "hackrf_sweep";
+
+/// `hackrf_sweep` im Suchpfad, sonst an den üblichen Orten von Homebrew/MacPorts (eine App aus
+/// dem Finder hat diese nicht im Suchpfad)
+fn program() -> std::path::PathBuf {
+    let in_path = std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(PROGRAM).is_file()));
+    if !in_path {
+        for d in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"] {
+            let p = std::path::Path::new(d).join(PROGRAM);
+            if p.is_file() {
+                return p;
+            }
+        }
+    }
+    PROGRAM.into()
+}
 /// so lange ohne Daten → neu starten
 const STALL: Duration = Duration::from_secs(3);
 /// Anlaufzeit des Geräts
@@ -184,7 +200,7 @@ impl Worker {
     }
 
     fn run_once(&self) -> Result<RunResult, String> {
-        let mut child = Command::new(PROGRAM)
+        let mut child = Command::new(program())
             .args(&self.args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -192,7 +208,9 @@ impl Worker {
             .spawn()
             .map_err(|e| match e.kind() {
                 std::io::ErrorKind::NotFound => {
-                    format!("{PROGRAM} nicht gefunden (Paket „hackrf“ installieren)")
+                    format!(
+                        "{PROGRAM} nicht gefunden (Paket „hackrf“ installieren, macOS: brew install hackrf)"
+                    )
                 }
                 _ => format!("{PROGRAM} lässt sich nicht starten ({e})"),
             })?;

@@ -141,7 +141,12 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "WifiDiver",
         native,
-        Box::new(|cc| Ok(Box::new(WdApp::new(cc, opts)))),
+        Box::new(|cc| {
+            // macOS: SSIDs/BSSIDs nur mit Ortungsdiensten; Anfrage auf dem Hauptthread
+            #[cfg(target_os = "macos")]
+            wd_wifi::location::request();
+            Ok(Box::new(WdApp::new(cc, opts)))
+        }),
     )
 }
 

@@ -55,6 +55,9 @@ Wichtige Optionen: `--band 2.4|5|6`, `--source demo|hackrf|uhd|e310|server`, `--
 `--wifi demo|system|server`, `--range MIN:MAX`, `--scale 125`, `--fps N`, `--reset` (Standardwerte,
 nichts speichern), `--seconds N` (Messlauf: Bildrate und CPU-Last). `wifidiver --help` zeigt alle.
 
+**macOS** (Apple Silicon, ab macOS 13): Anleitung in [docs/installation-macos.md](docs/installation-macos.md) –
+WLAN-Scan über CoreWLAN, SDR, Verbindung; ohne Monitormodus.
+
 ## Server und Web-Oberfläche
 
 ```

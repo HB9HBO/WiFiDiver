@@ -19,7 +19,15 @@ pub struct OuiDb {
 impl OuiDb {
     /// Erste gefundene Liste laden (leer, wenn keine da ist)
     pub fn load() -> Self {
-        for p in PATHS {
+        // eigene Kopie im Benutzerverzeichnis (macOS: von make-app.sh geladen)
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let user = home.iter().flat_map(|h| {
+            [
+                h.join("Library/Application Support/wifidiver/oui.txt"),
+                h.join(".local/share/wifidiver/oui.txt"),
+            ]
+        });
+        for p in PATHS.iter().map(std::path::PathBuf::from).chain(user) {
             if let Ok(text) = std::fs::read_to_string(p) {
                 let db = Self::parse(&text);
                 if !db.map.is_empty() {

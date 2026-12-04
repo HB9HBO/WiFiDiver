@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use wd_core::wifi::AccessPoint;
 use wd_core::wifi::link::LinkInfo;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::oui::OuiDb;
 
 #[derive(Debug)]
@@ -46,11 +47,9 @@ pub fn interfaces() -> Vec<IfaceInfo> {
                 v.into_iter()
                     .map(|i| {
                         let monitor = i.iftype == crate::nl80211::IFTYPE_MONITOR;
-                        let up = std::fs::read_to_string(format!(
-                            "/sys/class/net/{}/operstate",
-                            i.name
-                        ))
-                        .is_ok_and(|s| s.trim() == "up");
+                        let up =
+                            std::fs::read_to_string(format!("/sys/class/net/{}/operstate", i.name))
+                                .is_ok_and(|s| s.trim() == "up");
                         IfaceInfo {
                             connected: up && !monitor,
                             monitor,
@@ -61,7 +60,9 @@ pub fn interfaces() -> Vec<IfaceInfo> {
             })
             .unwrap_or_default()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    return crate::corewlan::interfaces();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     Vec::new()
 }
 
@@ -151,7 +152,7 @@ impl Worker {
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     fn run(mut self) {
         self.tx
             .send(WifiEvent::Error(
@@ -159,6 +160,80 @@ impl Worker {
             ))
             .ok();
         while !matches!(self.wait(Duration::from_secs(3600)), Wake::Quit) {}
+    }
+
+    /// macOS: CoreWLAN; scannt im Intervall, dazwischen jede Sekunde die Verbindung
+    #[cfg(target_os = "macos")]
+    fn run(mut self) {
+        use crate::corewlan;
+
+        let oui = OuiDb::load();
+        let t0 = Instant::now();
+        let mut last_status = None::<String>;
+        loop {
+            let Some(i) = corewlan::interface(&self.iface) else {
+                let msg = if self.iface.is_empty() {
+                    "kein WLAN-Interface gefunden (zum Testen: WLAN > Quelle > Demo)".to_string()
+                } else {
+                    format!("WLAN-Interface {} nicht gefunden", self.iface)
+                };
+                self.tx.send(WifiEvent::Error(msg)).ok();
+                if matches!(self.wait(Duration::from_secs(5)), Wake::Quit) {
+                    return;
+                }
+                continue;
+            };
+            // SAFETY: Eigenschaft lesen
+            let name = unsafe { i.interfaceName() }
+                .map(|n| n.to_string())
+                .unwrap_or_default();
+            let mut status = String::new();
+            if !self.paused {
+                match corewlan::scan(&i) {
+                    Ok(mut s) => {
+                        for ap in &mut s.aps {
+                            ap.vendor = oui.lookup(&ap.bssid);
+                        }
+                        if s.hidden_by_os > 0 && s.aps.is_empty() {
+                            status = corewlan::LOCATION_HINT.into();
+                        }
+                        let ev = WifiEvent::Aps {
+                            iface: name.clone(),
+                            aps: s.aps,
+                        };
+                        if self.tx.send(ev).is_err() {
+                            return;
+                        }
+                    }
+                    Err(e) => status = format!("Scan: {e}"),
+                }
+            }
+            if last_status.as_ref() != Some(&status) {
+                self.tx.send(WifiEvent::Status(status.clone())).ok();
+                last_status = Some(status);
+            }
+            let next = Instant::now() + Duration::from_secs_f32(self.interval_s.clamp(1.0, 600.0));
+            loop {
+                let link = corewlan::link(&i, t0.elapsed().as_secs_f64());
+                if self.tx.send(WifiEvent::Link(Box::new(link))).is_err() {
+                    return;
+                }
+                let rest = next.saturating_duration_since(Instant::now());
+                if rest.is_zero() && !self.paused {
+                    break;
+                }
+                let step = if self.paused {
+                    Duration::from_secs(1)
+                } else {
+                    rest.min(Duration::from_secs(1))
+                };
+                match self.wait(step) {
+                    Wake::Quit => return,
+                    Wake::Scan => break,
+                    Wake::Timeout => {}
+                }
+            }
+        }
     }
 
     #[cfg(target_os = "linux")]

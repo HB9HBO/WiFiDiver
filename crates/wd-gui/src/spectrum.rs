@@ -69,7 +69,7 @@ impl Spectrum {
         self.cols.resize(ncols, f32::NAN);
         let step = grid.step();
         let col_w = rect.width() / ncols as f32;
-        for c in 0..ncols {
+        for (c, col) in self.cols.iter_mut().enumerate() {
             let fa = view.f_of(rect.left() + c as f32 * col_w, rect);
             let fb = view.f_of(rect.left() + (c + 1) as f32 * col_w, rect);
             let ia = ((fa - grid.lo_mhz) / step).floor();
@@ -83,7 +83,7 @@ impl Spectrum {
             for &v in &values[ia..=ib] {
                 m = nan_max(m, v);
             }
-            self.cols[c] = m;
+            *col = m;
         }
     }
 
