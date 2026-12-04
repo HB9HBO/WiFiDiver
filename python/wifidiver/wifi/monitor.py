@@ -26,7 +26,7 @@ from .threats import ThreatDetector
 
 HELPER_NAME = "wifidiver-monitor"
 INSTALLED = Path("/usr/local/lib/wifidiver") / HELPER_NAME
-IN_REPO = Path(__file__).resolve().parents[2] / "helper" / HELPER_NAME
+IN_REPO = Path(__file__).resolve().parents[3] / "helper" / HELPER_NAME
 
 R_FRAME, R_CHANNEL, R_MSG, R_READY, R_STATS = 1, 2, 3, 4, 5
 _HDR = struct.Struct("<BBHIIIQ")

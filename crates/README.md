@@ -1,7 +1,7 @@
-# WifiDiver in Rust (in Arbeit)
+# WifiDiver – ausführliche Beschreibung
 
-Neubau nach `anforderungen-wifidiver-neu.md`. Stand: **M1** – Spektrum und Wasserfall
-aus Demo-Daten, HackRF One, USRP (UHD) oder vom E310 über das Netz; nativ und (nur Demo) im Browser.
+Überblick, Bauen und Einrichten: [README im Hauptordner](../README.md). Hier: alle Einstellungen,
+Messwerte und Interna. Entstanden als Neubau nach `anforderungen-wifidiver-neu.md` (Meilensteine M1–M4).
 
 | Crate | Inhalt |
 |---|---|
@@ -26,7 +26,8 @@ Kommandozeile haben Vorrang; `--reset` startet mit Standardwerten, Messläufe (`
 Optionen: `--renderer glow|wgpu`, `--fps N`, `--rate SWEEPS/S` (Demo), `--band 2.4|5|6`,
 `--source demo|hackrf|uhd|e310`, `--host ADRESSE` (E310, Standard 192.168.10.11), `--range MIN:MAX` (Sweep-Bereich in MHz für das Startband), `--wifi demo|system`, `--scale 125` (Skalierung in %; auch Seitenleiste *Darstellung* oder Strg +/−/0).
 
-Darstellung: Farbe und Sichtbarkeit von Live, Peak-Hold und Mittelwert, Mittelung des Live-Spektrums,
+Darstellung: Spektrum als Kurve oder Dichte (Häufigkeit der Pegel: blau selten … rot sehr oft, Nachleuchten
+1–30 s), Farbe und Sichtbarkeit von Live, Peak-Hold und Mittelwert, Abfall der Live-Kurve (dB/s),
 Pegel-Offset je Quelle (Standard HackRF −30 dB, UHD −20 dB), Farbskala des Wasserfalls (Klassisch,
 Inferno, Viridis, Magma, Plasma, Turbo, Graustufen), Wasserfall-Zeilen, Deckkraft der WLAN-Kanäle.
 Die Linie unter der Frequenzachse lässt sich ziehen (Höhe Spektrum/Wasserfall), Doppelklick setzt zurück.
@@ -36,7 +37,7 @@ kanalweise auf den unteren/oberen Rand eines 20-MHz-Kanals; *Ganzes Band*, *Ausg
 Ein schmaler Bereich bringt mehr Sweeps/s (HackRF 2430–2470 MHz:
 ~200/s statt ~80/s) und feinere Auflösung.
 
-E310: `e310d` muss auf dem Gerät laufen (siehe Haupt-README, *E310 über das Netz*). In der Oberfläche
+E310: `e310d` muss auf dem Gerät laufen (siehe [Haupt-README](../README.md), *E310 über das Netz*). In der Oberfläche
 Seitenleiste *Einstellungen*: *E310 (Netz)* wählen, Adresse eintragen, *Start*. Alle Geräteparameter
 (Abtastrate, Verstärkung, Gain, FFT, Mittelungen, Bandbreite, Einschwingzeit, Max. Sweeps/s, Max. Werte)
 gehen bei Änderung sofort an das Gerät – nur die geänderten Werte; Adresse, Port und RF-Port erst beim
@@ -79,7 +80,7 @@ eine Zeile fügt die SSID hinzu oder entfernt sie. Reiter *Verbindung*: aktuelle
 besondere Rechte): Signal je Antenne, Rauschboden, SNR, Kanalbelegung, RX/TX-Rate mit MCS/Strömen/Breite,
 aktueller Verkehr, Wiederholungen, Roaming-Kandidaten mit gleicher SSID. In der Demo eine simulierte
 Verbindung. `cargo run --release -p wd-wifi --example scan` zeigt sie auch auf der Kommandozeile.
-Signalerkennung (Seitenleiste, Port von `wifidiver/sdr/classify.py` nach `wd-core::classify`): jede
+Signalerkennung (Seitenleiste, Port von `python/wifidiver/sdr/classify.py` nach `wd-core::classify`): jede
 Wasserfallzeile gegen einen gleitenden Rauschboden, Bursts über mehrere Zeilen verfolgt und nach
 Frequenzraster, Breite, Dauer und Wiederholung eingeordnet (WLAN mit SSID, BLE-Advertising,
 Zigbee/Thread, Bluetooth-Sprünge, Mikrowelle, FPV, ITS-G5, Radar, Dauerträger). Ergebnisliste in der
