@@ -182,11 +182,13 @@ impl Density {
     }
 }
 
-/// Farbe je Anteil (logarithmisch): selten dunkelgrün → grün → gelb → orange → rot (sehr oft)
+/// Farbe je Anteil (logarithmisch): unter 1 % blau, dann grün → gelb → orange → rot (sehr oft)
 fn lut() -> Vec<Color32> {
-    const STOPS: [(f32, [f32; 3]); 6] = [
-        (0.00, [0.0, 110.0, 0.0]),
-        (0.30, [20.0, 220.0, 0.0]),
+    // t = 0.27 entspricht 1 % je dB
+    const STOPS: [(f32, [f32; 3]); 7] = [
+        (0.00, [0.0, 50.0, 170.0]),
+        (0.25, [40.0, 110.0, 255.0]),
+        (0.29, [20.0, 220.0, 0.0]),
         (0.55, [190.0, 235.0, 0.0]),
         (0.72, [255.0, 215.0, 0.0]),
         (0.87, [255.0, 140.0, 0.0]),
@@ -197,7 +199,11 @@ fn lut() -> Vec<Color32> {
             let p = (k as f32 / (LUT_N - 1) as f32 * P_MAX).max(1e-6);
             // P_MIN … P_MAX → 0 … 1 (logarithmisch)
             let t = ((p / P_MIN).log10() / (P_MAX / P_MIN).log10()).clamp(0.0, 1.0);
-            let j = STOPS.iter().position(|s| s.0 >= t).unwrap_or(5).max(1);
+            let j = STOPS
+                .iter()
+                .position(|s| s.0 >= t)
+                .unwrap_or(STOPS.len() - 1)
+                .max(1);
             let (t0, c0) = STOPS[j - 1];
             let (t1, c1) = STOPS[j];
             let f = ((t - t0) / (t1 - t0)).clamp(0.0, 1.0);
@@ -235,7 +241,16 @@ mod tests {
         assert_eq!(d.hist.iter().sum::<f32>(), 100.0);
         let red = d.lut[LUT_N - 1];
         assert!(red.r() > 200 && red.g() < 60);
-        let rare = d.lut[(0.01 / P_MAX * (LUT_N - 1) as f32) as usize];
-        assert!(rare.g() > rare.r(), "seltene Werte grünlich: {rare:?}");
+        let at = |p: f32| d.lut[(p / P_MAX * (LUT_N - 1) as f32) as usize];
+        let rare = at(0.012);
+        assert!(
+            rare.g() > rare.r() && rare.g() > rare.b(),
+            "ab 1 % grün: {rare:?}"
+        );
+        let very_rare = at(0.005);
+        assert!(
+            very_rare.b() > very_rare.g(),
+            "unter 1 % blau: {very_rare:?}"
+        );
     }
 }
