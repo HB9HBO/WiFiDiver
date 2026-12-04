@@ -33,21 +33,33 @@ brew --version
 
 ## 2. SDR-Treiber (je nach Gerät)
 
-```
-brew install hackrf             # HackRF One (hackrf_sweep)
-brew install uhd                # USRP B200/B210 u.a.
-```
-
-Das USRP braucht zusätzlich die FPGA- und Firmware-Images. Homebrew bringt das Download-Programm
-mit, legt es aber nicht in den Suchpfad, und ihm fehlt das Python-Modul `requests`. Das erledigt
-ein Skript (nach Schritt 3 im WifiDiver-Ordner ausführen; ohne Angabe für B200/B210/B200mini):
+**HackRF One:**
 
 ```
-crates/wd-gui/packaging/macos/uhd-images.sh
+brew install hackrf             # hackrf_sweep
 ```
 
-Die Images landen in `~/Library/Application Support/wifidiver/uhd-images` – dort findet WifiDiver
-sie, und `brew upgrade uhd` löscht sie nicht. Andere Geräte: Typ als Argument, z.B. `uhd-images.sh x3xx`.
+**USRP (B200/B210 u.a.):** Empfohlen ist UHD aus [MacPorts](https://www.macports.org/install.php)
+(Version 3.15). Das UHD 4.11 von Homebrew konnte auf einem MacBook M3 mit macOS 26 das FPGA eines
+B210 nicht laden (Fehler „fx3 is in state 5“); mit MacPorts lief er sofort.
+
+```
+sudo port install uhd
+sudo python3 /opt/local/share/uhd/utils/uhd_images_downloader.py -t b2xx   # FPGA-/Firmware-Images
+```
+
+(Fehlt dem Download-Skript das Modul `requests`: `sudo port install py310-requests` und das Skript
+mit `/opt/local/bin/python3.10` aufrufen.) WifiDiver findet die MacPorts-Bibliothek
+`/opt/local/lib/libuhd.dylib` selbst und nimmt die dazu passenden Images aus
+`/opt/local/share/uhd/images`.
+
+Mit Homebrew (`brew install uhd`) lädt `crates/wd-gui/packaging/macos/uhd-images.sh` die Images nach
+`~/Library/Application Support/wifidiver/uhd-images` (das Download-Programm von Homebrew liegt nicht
+im Suchpfad und braucht `requests`). Sind Homebrew- und MacPorts-UHD installiert, nimmt WifiDiver
+Homebrew – dann Homebrew-UHD entfernen (`brew uninstall uhd`) oder WifiDiver aus dem Terminal mit
+`WIFIDIVER_LIBUHD=/opt/local/lib/libuhd.dylib` starten.
+
+Prüfen, ob das USRP erkannt wird: `uhd_find_devices`, danach `uhd_usrp_probe` (lädt das FPGA).
 
 Für den E310 ist am Mac nichts nötig – er wird über das Netz angesprochen (Einrichtung des Geräts:
 [README](../README.md#e310-über-das-netz)).
@@ -110,9 +122,11 @@ Monitormodus und Angriffserkennung gibt es nur unter Linux. Läuft auf einem Lin
   `/opt/homebrew/bin`.
 - **USRP wird nicht gefunden, „Could not load firmware … record handler returned failure code“**
   (USB-Timeouts beim Laden der Firmware): USRP aus- und wieder einstecken (B210 mit Netzteil:
-  auch dieses), möglichst direkt am Mac statt über einen Hub. Prüfen mit
-  `UHD_IMAGES_DIR="$HOME/Library/Application Support/wifidiver/uhd-images" uhd_find_devices`.
-- **USRP „libuhd nicht gefunden“:** `brew install uhd`; anderer Ort über die Umgebungsvariable
+  auch dieses), möglichst direkt am Mac statt über einen Hub, dann `uhd_find_devices`.
+- **USRP „fx3 is in state 5“:** Das FPGA lässt sich nicht laden – mit Homebrew-UHD 4.11 auf
+  macOS 26 gesehen. UHD aus MacPorts verwenden (siehe Schritt 2); passen Images und UHD-Version
+  nicht zusammen, tritt der Fehler ebenfalls auf.
+- **USRP „libuhd nicht gefunden“:** UHD installieren (Schritt 2); anderer Ort über die Umgebungsvariable
   `WIFIDIVER_LIBUHD=/pfad/libuhd.dylib`.
 - **Einstellungen** liegen in `~/Library/Application Support/wifidiver/`.
 - **Messlauf** (Bildrate, CPU-Last) aus dem Terminal:

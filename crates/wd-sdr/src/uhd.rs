@@ -123,11 +123,14 @@ fn lib_candidates() -> Vec<String> {
         v.push(p);
     }
     if cfg!(target_os = "macos") {
+        // feste Pfade zuerst (Homebrew, MacPorts, /usr/local), damit `prepare_env` die zur
+        // Bibliothek passenden Images wählen kann
         v.extend(
             [
-                "libuhd.dylib",
                 "/opt/homebrew/lib/libuhd.dylib",
+                "/opt/local/lib/libuhd.dylib",
                 "/usr/local/lib/libuhd.dylib",
+                "libuhd.dylib",
             ]
             .map(String::from),
         );
@@ -172,7 +175,7 @@ fn api() -> Result<&'static Api, String> {
                 Err(e) => last = e.to_string(),
             }
         }
-        Err(format!("libuhd nicht gefunden – UHD installieren (Debian: libuhd4.x, macOS: brew install uhd) ({last})"))
+        Err(format!("libuhd nicht gefunden – UHD installieren (Debian: libuhd4.x, macOS: Homebrew oder MacPorts uhd) ({last})"))
     })
     .as_ref()
     .map_err(Clone::clone)
@@ -192,7 +195,15 @@ pub unsafe fn prepare_env() {
     if std::env::var_os("UHD_IMAGES_DIR").is_some_and(|d| std::path::Path::new(&d).is_dir()) {
         return;
     }
-    let mut cands: Vec<std::path::PathBuf> = [
+    // Images müssen zur UHD-Version passen: zuerst die der Bibliothek, die geladen wird
+    // (<präfix>/lib/libuhd.* → <präfix>/share/uhd/images)
+    let lib_images = lib_candidates()
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .find(|p| p.is_absolute() && p.is_file())
+        .and_then(|p| Some(p.parent()?.parent()?.join("share/uhd/images")));
+    let mut cands: Vec<std::path::PathBuf> = lib_images.into_iter().collect();
+    cands.extend::<Vec<std::path::PathBuf>>([
         "/usr/share/uhd/images",
         "/usr/local/share/uhd/images",
         "/opt/uhd/share/uhd/images",
@@ -200,7 +211,7 @@ pub unsafe fn prepare_env() {
     ]
     .iter()
     .map(Into::into)
-    .collect();
+    .collect());
     // eigene Kopie im Benutzerverzeichnis (macOS: packaging/macos/uhd-images.sh)
     if let Some(h) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
         cands.push(h.join("Library/Application Support/wifidiver/uhd-images"));
