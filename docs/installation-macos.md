@@ -36,8 +36,18 @@ brew --version
 ```
 brew install hackrf             # HackRF One (hackrf_sweep)
 brew install uhd                # USRP B200/B210 u.a.
-uhd_images_downloader           # einmalig: FPGA-/Firmware-Images für das USRP
 ```
+
+Das USRP braucht zusätzlich die FPGA- und Firmware-Images. Homebrew bringt das Download-Programm
+mit, legt es aber nicht in den Suchpfad, und ihm fehlt das Python-Modul `requests`. Das erledigt
+ein Skript (nach Schritt 3 im WifiDiver-Ordner ausführen; ohne Angabe für B200/B210/B200mini):
+
+```
+crates/wd-gui/packaging/macos/uhd-images.sh
+```
+
+Die Images landen in `~/Library/Application Support/wifidiver/uhd-images` – dort findet WifiDiver
+sie, und `brew upgrade uhd` löscht sie nicht. Andere Geräte: Typ als Argument, z.B. `uhd-images.sh x3xx`.
 
 Für den E310 ist am Mac nichts nötig – er wird über das Netz angesprochen (Einrichtung des Geräts:
 [README](../README.md#e310-über-das-netz)).
@@ -98,6 +108,10 @@ Monitormodus und Angriffserkennung gibt es nur unter Linux. Läuft auf einem Lin
   kaum neue Daten und stören eine laufende Verbindung leicht.
 - **HackRF „hackrf_sweep nicht gefunden“:** `brew install hackrf`; WifiDiver sucht auch in
   `/opt/homebrew/bin`.
+- **USRP wird nicht gefunden, „Could not load firmware … record handler returned failure code“**
+  (USB-Timeouts beim Laden der Firmware): USRP aus- und wieder einstecken (B210 mit Netzteil:
+  auch dieses), möglichst direkt am Mac statt über einen Hub. Prüfen mit
+  `UHD_IMAGES_DIR="$HOME/Library/Application Support/wifidiver/uhd-images" uhd_find_devices`.
 - **USRP „libuhd nicht gefunden“:** `brew install uhd`; anderer Ort über die Umgebungsvariable
   `WIFIDIVER_LIBUHD=/pfad/libuhd.dylib`.
 - **Einstellungen** liegen in `~/Library/Application Support/wifidiver/`.

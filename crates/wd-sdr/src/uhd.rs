@@ -201,6 +201,11 @@ pub unsafe fn prepare_env() {
     .iter()
     .map(Into::into)
     .collect();
+    // eigene Kopie im Benutzerverzeichnis (macOS: packaging/macos/uhd-images.sh)
+    if let Some(h) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+        cands.push(h.join("Library/Application Support/wifidiver/uhd-images"));
+        cands.push(h.join(".local/share/wifidiver/uhd-images"));
+    }
     for base in ["/usr/share/uhd", "/usr/local/share/uhd"] {
         if let Ok(rd) = std::fs::read_dir(base) {
             let mut v: Vec<_> = rd
