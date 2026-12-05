@@ -13,6 +13,9 @@ pub struct UhdSettings {
     pub antenna: String,
     pub fft_size: u32,
     pub averages: u32,
+    /// Detektor je Schritt: Spitze (Maximum über die Segmente) statt Mittel – kurze Pakete
+    /// (BLE, einzelne WLAN-Frames) werden nicht heruntergemittelt; das Rauschen liegt ~5 dB höher
+    pub peak: bool,
     /// genutzter Anteil der Bandbreite pro Schritt
     pub usable: f32,
     /// Einschwingzeit nach dem Umstimmen in ms (Samples werden verworfen)
@@ -30,6 +33,7 @@ impl Default for UhdSettings {
             antenna: "RX2".into(),
             fft_size: 1024,
             averages: 16,
+            peak: false,
             usable: 0.75,
             settle_ms: 0.5,
             // 25 = Standard-Bildrate: schnellere Sweeps werden ohnehin zu einer Wasserfallzeile
@@ -38,6 +42,9 @@ impl Default for UhdSettings {
         }
     }
 }
+
+/// Höchste Abtastrate der B2xx (MS/s); mehr lehnt UHD ab („exceeds maximum tick rate“)
+pub const RATE_MAX_MSPS: f32 = 61.44;
 
 impl UhdSettings {
     /// Werte, die ein erneutes Öffnen bzw. einen neuen Abstimmplan brauchen

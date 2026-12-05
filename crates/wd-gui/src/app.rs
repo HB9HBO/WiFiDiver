@@ -28,8 +28,8 @@ const WF_ROWS_MIN: usize = 50;
 const WF_ROWS_MAX: usize = 2000;
 /// Auto-Pegel nach so vielen Sweeps nach dem Start
 const AUTO_LEVEL_SWEEPS: usize = 40;
-use crate::settings::{DECAY_INSTANT, DECAY_MIN};
 use crate::density::Density;
+use crate::settings::{DECAY_INSTANT, DECAY_MIN};
 
 /// Startoptionen (Kommandozeile); gesetzte Werte haben Vorrang vor den gespeicherten.
 #[derive(Clone, Debug, Default)]
@@ -438,7 +438,11 @@ impl WdApp {
         if rate >= DECAY_INSTANT && !fresh {
             return;
         }
-        let drop = if rate >= DECAY_INSTANT { f32::INFINITY } else { rate * dt };
+        let drop = if rate >= DECAY_INSTANT {
+            f32::INFINITY
+        } else {
+            rate * dt
+        };
         decay_step(&mut self.live, &self.target, drop);
     }
 
@@ -1284,9 +1288,8 @@ impl WdApp {
                 });
             ui.end_row();
             if c.density {
-                ui.label("  Nachleuchten").on_hover_text(
-                    "Wie lange vergangene Sweeps in der Dichte sichtbar bleiben",
-                );
+                ui.label("  Nachleuchten")
+                    .on_hover_text("Wie lange vergangene Sweeps in der Dichte sichtbar bleiben");
                 value_slider(
                     ui,
                     egui::Slider::new(&mut c.density_persist, 1.0..=30.0)
@@ -2099,10 +2102,12 @@ fn uhd_rows(ui: &mut egui::Ui, s: &mut UhdSettings, running: bool, w: &mut ColW)
         .on_hover_text("B210: bis 61.44 MS/s über USB 3, über USB 2 höchstens ~40");
     w.slider(
         ui,
-        egui::Slider::new(&mut s.rate_msps, 1.0..=61.44)
+        egui::Slider::new(&mut s.rate_msps, 1.0..=wd_core::uhd::RATE_MAX_MSPS)
             .step_by(0.5)
             .suffix(" MS/s"),
     );
+    // das 0,5-Raster rundet den Höchstwert sonst auf 61,5 auf
+    s.rate_msps = s.rate_msps.min(wd_core::uhd::RATE_MAX_MSPS);
     ui.end_row();
     ui.label("RX-Gain");
     w.slider(
@@ -2141,6 +2146,16 @@ fn uhd_rows(ui: &mut egui::Ui, s: &mut UhdSettings, running: bool, w: &mut ColW)
         ui,
         egui::Slider::new(&mut s.averages, 1..=512).logarithmic(true),
     );
+    ui.end_row();
+    ui.label("Detektor").on_hover_text(
+        "Mittel: ruhiges Rauschen, kurze Pakete werden über die Segmente heruntergemittelt.\n\
+         Spitze: Maximum über die Segmente – kurze Pakete (BLE, einzelne WLAN-Frames) bleiben in \
+         voller Stärke sichtbar und werden erkannt; das Rauschen liegt ~5 dB höher.",
+    );
+    ui.horizontal(|ui| {
+        ui.radio_value(&mut s.peak, false, "Mittel");
+        ui.radio_value(&mut s.peak, true, "Spitze");
+    });
     ui.end_row();
     ui.label("Genutzte Bandbreite").on_hover_text(
         "Anteil der Abtastrate pro Schritt; der Rest (Filterflanken) wird verworfen",
@@ -2272,7 +2287,11 @@ fn decay_step(live: &mut [f32], target: &[f32], drop: f32) {
         if t.is_nan() {
             continue;
         }
-        *l = if l.is_nan() || t >= *l { t } else { t.max(*l - drop) };
+        *l = if l.is_nan() || t >= *l {
+            t
+        } else {
+            t.max(*l - drop)
+        };
     }
 }
 

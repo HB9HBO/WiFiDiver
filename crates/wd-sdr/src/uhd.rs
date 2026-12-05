@@ -203,15 +203,17 @@ pub unsafe fn prepare_env() {
         .find(|p| p.is_absolute() && p.is_file())
         .and_then(|p| Some(p.parent()?.parent()?.join("share/uhd/images")));
     let mut cands: Vec<std::path::PathBuf> = lib_images.into_iter().collect();
-    cands.extend::<Vec<std::path::PathBuf>>([
-        "/usr/share/uhd/images",
-        "/usr/local/share/uhd/images",
-        "/opt/uhd/share/uhd/images",
-        "/opt/homebrew/share/uhd/images",
-    ]
-    .iter()
-    .map(Into::into)
-    .collect());
+    cands.extend::<Vec<std::path::PathBuf>>(
+        [
+            "/usr/share/uhd/images",
+            "/usr/local/share/uhd/images",
+            "/opt/uhd/share/uhd/images",
+            "/opt/homebrew/share/uhd/images",
+        ]
+        .iter()
+        .map(Into::into)
+        .collect(),
+    );
     // eigene Kopie im Benutzerverzeichnis (macOS: packaging/macos/uhd-images.sh)
     if let Some(h) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
         cands.push(h.join("Library/Application Support/wifidiver/uhd-images"));
@@ -342,7 +344,11 @@ impl Device {
         let api = self.api;
         unsafe {
             self.check(
-                (api.uhd_usrp_set_rx_rate)(self.usrp, s.rate_msps as f64 * 1e6, 0),
+                (api.uhd_usrp_set_rx_rate)(
+                    self.usrp,
+                    s.rate_msps.min(wd_core::uhd::RATE_MAX_MSPS) as f64 * 1e6,
+                    0,
+                ),
                 "Abtastrate",
             )?;
             let mut rate = 0.0;
@@ -693,7 +699,7 @@ impl Worker {
                 if !ok {
                     continue;
                 }
-                welch.psd(&buf[discard..], &mut spec);
+                welch.psd_with(&buf[discard..], &mut spec, self.settings.peak);
                 p[st.g0..st.g0 + st.count].copy_from_slice(&spec[st.j0..st.j0 + st.count]);
                 got_any = true;
             }
