@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 wd-core.workspace = true
+wd-decode.workspace = true
 web-time.workspace = true
 serde.workspace = true
 egui_extras = { version = "0.37", default-features = false }
@@ -28,6 +29,7 @@ rustls = { version = "0.23.46", default-features = false, features = ["ring", "s
 tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
 wd-sdr.workspace = true
 wd-wifi.workspace = true
+wd-aux.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 ewebsock = "0.8.0"

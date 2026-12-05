@@ -3269,10 +3269,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "wd-aux"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "wd-decode",
+]
+
+[[package]]
 name = "wd-core"
 version = "0.1.0"
 dependencies = [
  "rustfft",
+ "serde",
+]
+
+[[package]]
+name = "wd-decode"
+version = "0.1.0"
+dependencies = [
  "serde",
 ]
 
@@ -3294,7 +3309,9 @@ dependencies = [
  "tungstenite",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wd-aux",
  "wd-core",
+ "wd-decode",
  "wd-sdr",
  "wd-wifi",
  "web-sys",

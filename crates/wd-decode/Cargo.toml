@@ -1,0 +1,17 @@
+[package]
+name = "wd-decode"
+description = "WifiDiver: Decoder (BLE-Advertising, IEEE 802.15.4/Zigbee/Thread) mit gemeinsamer Schnittstelle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["ble", "ieee802154"]
+ble = []
+ieee802154 = []
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { workspace = true, optional = true }

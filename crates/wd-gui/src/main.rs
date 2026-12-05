@@ -46,6 +46,7 @@ fn main() -> eframe::Result {
             "--details" => opts.details = Some(val()),
             "--tab" => opts.tab = Some(val()),
             "--monitor" => opts.monitor = Some(val()),
+            "--aux" => opts.aux = Some(val()),
             "--server" => server = true,
             "--listen" => {
                 let v = val();
@@ -93,7 +94,7 @@ fn main() -> eframe::Result {
             }
             "-h" | "--help" => {
                 println!(
-                    "wifidiver [--renderer glow|wgpu] [--fps N] [--rate SWEEPS/S] [--band 2.4|5|6] [--source demo|hackrf|uhd|e310|server] [--host ADRESSE] [--range MIN:MAX] [--wifi demo|system|server] [--scale 1.25|125%] [--details BSSID] [--tab netze|verlauf|details|verbindung|monitor] [--monitor IFACE] [--reset] [--seconds N [--screenshot DATEI.ppm]]\n\
+                    "wifidiver [--renderer glow|wgpu] [--fps N] [--rate SWEEPS/S] [--band 2.4|5|6] [--source demo|hackrf|uhd|e310|server] [--host ADRESSE] [--range MIN:MAX] [--wifi demo|system|server] [--scale 1.25|125%] [--details BSSID] [--tab netze|verlauf|details|verbindung|monitor|funk] [--monitor IFACE] [--aux auto|ANSCHLUSS] [--reset] [--seconds N [--screenshot DATEI.ppm]]\n\
                      wifidiver --server [--listen [ADRESSE:]PORT] [--web DIST-VERZEICHNIS] [--no-tls | --tls-cert PEM --tls-key PEM] [--token TOKEN | --no-auth] [--allow-public]\n\
                      Angegebene Optionen haben Vorrang vor den gespeicherten Einstellungen.\n\
                      --reset:   mit Standardwerten starten, nichts speichern\n\

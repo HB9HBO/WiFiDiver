@@ -67,6 +67,11 @@ pub enum ToServer {
         dwell_ms: u32,
     },
     MonStop,
+    /// Zusatzempfänger (ESP32) am Server ein/aus und einstellen
+    Aux {
+        on: bool,
+        cfg: crate::devices_ui::AuxSettings,
+    },
 }
 
 /// WLAN-Interface am Server
@@ -108,6 +113,8 @@ pub struct Status {
     pub mon_running: bool,
     /// Grund, warum der Monitormodus endete bzw. nicht startete
     pub mon_error: String,
+    /// Zusatzempfänger (ESP32) läuft am Server
+    pub aux_running: bool,
 }
 
 /// WLAN-Nachricht des Servers (binär)
@@ -126,6 +133,60 @@ pub enum WifiMsg {
     Snapshot(Box<Snapshot>),
     /// Monitormodus beendet (Grund)
     MonEnd(String),
+    /// Zusatzempfänger am Server (gesammelt seit dem letzten Versand)
+    Aux(Vec<AuxEvent>),
+}
+
+/// Kennung des Zusatzempfängers
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AuxInfo {
+    pub port: String,
+    pub chip: String,
+    pub firmware: String,
+    pub ble: bool,
+    pub ieee802154: bool,
+}
+
+/// Zähler des Zusatzempfängers (seit dessen Start)
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AuxStatus {
+    pub channel: u16,
+    pub ble: u64,
+    pub ieee802154: u64,
+    pub lost: u64,
+}
+
+/// Meldung des Zusatzempfängers, lokal oder vom Server; dekodiert wird in der Oberfläche
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum AuxEvent {
+    Info(AuxInfo),
+    Status(AuxStatus),
+    Packet(wd_decode::Packet),
+    Error(String),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl From<wd_aux::AuxMsg> for AuxEvent {
+    fn from(m: wd_aux::AuxMsg) -> Self {
+        use wd_aux::AuxMsg;
+        match m {
+            AuxMsg::Info(i) => AuxEvent::Info(AuxInfo {
+                port: i.port,
+                chip: i.chip,
+                firmware: i.firmware,
+                ble: i.ble,
+                ieee802154: i.ieee802154,
+            }),
+            AuxMsg::Status(s) => AuxEvent::Status(AuxStatus {
+                channel: s.channel,
+                ble: s.ble,
+                ieee802154: s.ieee802154,
+                lost: s.lost,
+            }),
+            AuxMsg::Packet(p) => AuxEvent::Packet(p),
+            AuxMsg::Error(e) => AuxEvent::Error(e),
+        }
+    }
 }
 
 const WIFI_MAGIC: u8 = b'W';

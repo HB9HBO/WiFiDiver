@@ -339,6 +339,11 @@ struct WifiSide {
     ifaces: Vec<RemoteIface>,
     /// Scanner wegen des Monitormodus angehalten
     held: bool,
+    /// Zusatzempfänger (ESP32) und seine zuletzt gewünschten Einstellungen
+    aux: Option<wd_aux::AuxReceiver>,
+    aux_cfg: crate::devices_ui::AuxSettings,
+    /// letzte Kennung des Empfängers (für neu verbundene Oberflächen)
+    last_aux_info: Option<Vec<u8>>,
 }
 
 impl WifiSide {
@@ -468,7 +473,7 @@ impl Core {
             Cmd::Join(id, tx) => {
                 // letzter Stand des WLANs, damit die Tabelle nicht bis zum nächsten Scan leer ist
                 let w = &self.wifi;
-                for b in [&w.last_status, &w.last_aps, &w.last_link]
+                for b in [&w.last_status, &w.last_aps, &w.last_link, &w.last_aux_info]
                     .into_iter()
                     .flatten()
                 {
@@ -490,6 +495,10 @@ impl Core {
                     self.wifi.last_aps = None;
                     self.wifi.last_link = None;
                     log::debug("WLAN-Scan beendet");
+                }
+                if self.clients.is_empty() && self.wifi.aux.take().is_some() {
+                    self.wifi.last_aux_info = None;
+                    eprintln!("Zusatzempfänger beendet (keine Oberfläche verbunden)");
                 }
                 log::debug(&format!(
                     "Oberfläche {id} getrennt ({})",
@@ -559,6 +568,7 @@ impl Core {
                             eprintln!("Monitormodus gestoppt");
                         }
                     }
+                    ToServer::Aux { on, cfg } => self.aux_cmd(on, cfg),
                 }
                 self.saved.e310 = self.src.e310.settings.clone();
                 self.saved.hackrf = self.src.hackrf.settings.clone();
@@ -600,6 +610,35 @@ impl Core {
                 }
             }
         }
+    }
+
+    /// Zusatzempfänger ein/aus; bei laufendem Empfänger nur die Änderungen schicken
+    fn aux_cmd(&mut self, on: bool, cfg: crate::devices_ui::AuxSettings) {
+        use crate::devices_ui::DevicesUi;
+        let w = &mut self.wifi;
+        if !on {
+            if w.aux.take().is_some() {
+                w.last_aux_info = None;
+                eprintln!("Zusatzempfänger gestoppt");
+            }
+            w.aux_cfg = cfg;
+            return;
+        }
+        match &w.aux {
+            None => {
+                eprintln!("Zusatzempfänger gestartet");
+                w.aux = Some(wd_aux::AuxReceiver::start(
+                    &cfg.port,
+                    DevicesUi::init_cmds(&cfg),
+                ));
+            }
+            Some(rx) => {
+                for c in DevicesUi::changed_cmds(&w.aux_cfg, &cfg) {
+                    rx.send(c);
+                }
+            }
+        }
+        w.aux_cfg = cfg;
     }
 
     fn mon_start(&mut self, iface: &str, freqs: &[u32], dwell_ms: u32) {
@@ -661,6 +700,19 @@ impl Core {
             if !m.running() {
                 self.wifi.monitor = None;
                 dirty = true;
+            }
+        }
+        if let Some(rx) = &self.wifi.aux {
+            let evs: Vec<proto::AuxEvent> = rx.drain().into_iter().map(Into::into).collect();
+            if let Some(i) = evs
+                .iter()
+                .rev()
+                .find(|e| matches!(e, proto::AuxEvent::Info(_)))
+            {
+                self.wifi.last_aux_info = Some(proto::encode_wifi(&WifiMsg::Aux(vec![i.clone()])));
+            }
+            if !evs.is_empty() {
+                msgs.push(WifiMsg::Aux(evs));
             }
         }
         // Scan anhalten, solange der Monitormodus den Adapter belegt
@@ -752,6 +804,7 @@ impl Core {
             wifi_ifaces: self.wifi.ifaces.clone(),
             mon_running: self.wifi.mon_running(),
             mon_error: self.wifi.mon_error.clone(),
+            aux_running: self.wifi.aux.is_some(),
         }
     }
 }

@@ -47,6 +47,8 @@ pub struct AppOptions {
     pub tab: Option<String>,
     /// Monitormodus auf diesem Interface gleich starten
     pub monitor: Option<String>,
+    /// Zusatzempfänger (ESP32) beim Start einschalten: Anschluss oder "auto"
+    pub aux: Option<String>,
     /// WLAN-Quelle: "demo" oder "system"
     pub wifi: Option<String>,
     /// Zugangs-Token des Servers (Quelle „Server“)
@@ -252,6 +254,7 @@ impl WdApp {
             Some("details") => app.wifi.tab = crate::wifi::Tab::Details,
             Some("verbindung") => app.wifi.tab = crate::wifi::Tab::Connection,
             Some("monitor") => app.wifi.tab = crate::wifi::Tab::Monitor,
+            Some("funk") => app.wifi.tab = crate::wifi::Tab::Devices,
             _ => {}
         }
         if let Some(i) = app.opts.monitor.clone() {
@@ -259,6 +262,11 @@ impl WdApp {
             app.wifi.tab = crate::wifi::Tab::Monitor;
             let cfg = app.wifi.cfg.monitor.clone();
             app.wifi.mon.start(&cfg);
+        }
+        if let Some(p) = app.opts.aux.clone() {
+            app.wifi.cfg.aux.enabled = true;
+            app.wifi.cfg.aux.port = if p == "auto" { String::new() } else { p };
+            app.wifi.tab = crate::wifi::Tab::Devices;
         }
         app.apply_display();
         app.apply_levels(app.cfg.levels_for(band));
@@ -1817,6 +1825,8 @@ impl eframe::App for WdApp {
         if self.wifi.poll(now) {
             self.clf.set_aps(&self.wifi.aps);
         }
+        let aux_cfg = self.wifi.cfg.aux.clone();
+        self.wifi.dev.poll(&aux_cfg, now);
         for c in self.wifi.take_outbox() {
             self.src.remote.send(&c);
         }

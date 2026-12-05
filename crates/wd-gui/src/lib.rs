@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod density;
+pub mod devices_ui;
 pub mod history;
 pub mod monitor_ui;
 pub mod proto;

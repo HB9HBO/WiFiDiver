@@ -1,0 +1,14 @@
+[package]
+name = "wd-aux"
+description = "WifiDiver: Zusatzempfänger über USB-Seriell (ESP32-Firmware aus firmware/esp32)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wd-decode.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

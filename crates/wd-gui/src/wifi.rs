@@ -40,6 +40,8 @@ pub struct WifiSettings {
     /// Zeitfenster des Signalverlaufs in s
     pub history_s: u32,
     pub monitor: MonitorSettings,
+    /// Zusatzempfänger (ESP32) und Decoder
+    pub aux: crate::devices_ui::AuxSettings,
 }
 
 impl Default for WifiSettings {
@@ -62,6 +64,7 @@ impl Default for WifiSettings {
             ssid_mode: SsidMode::All,
             history_s: 120,
             monitor: MonitorSettings::default(),
+            aux: Default::default(),
         }
     }
 }
@@ -107,6 +110,7 @@ pub enum Tab {
     Details,
     Connection,
     Monitor,
+    Devices,
 }
 
 /// Ereignis aus Tabelle oder Kanalgraph
@@ -129,6 +133,7 @@ pub struct Wifi {
     pub history: History,
     pub conn: ConnectionView,
     pub mon: MonitorUi,
+    pub dev: crate::devices_ui::DevicesUi,
     /// Scan wurde wegen des Monitormodus angehalten
     paused_by_monitor: bool,
     next_demo_link: f64,
@@ -162,6 +167,7 @@ impl Wifi {
             history: History::default(),
             conn: ConnectionView::default(),
             mon: MonitorUi::default(),
+            dev: Default::default(),
             paused_by_monitor: false,
             next_demo_link: 0.0,
             ssid_dialog: false,
@@ -207,6 +213,7 @@ impl Wifi {
         if self.is_server() {
             self.outbox.push(self.wifi_cmd(true));
         }
+        self.dev.on_reconnect(&self.cfg.aux);
     }
 
     /// Zustand vom Server übernehmen (jedes Bild)
@@ -227,6 +234,9 @@ impl Wifi {
             self.remote_ifaces = st.wifi_ifaces.clone();
         }
         self.remote_held = st.mon_running;
+        if let Some(r) = &mut self.dev.remote {
+            r.running = st.aux_running;
+        }
         if let Some(r) = &mut self.mon.remote
             && r.deferred
             && !self.remote_ifaces.is_empty()
@@ -251,6 +261,9 @@ impl Wifi {
     pub fn take_outbox(&mut self) -> Vec<ToServer> {
         let mut v = std::mem::take(&mut self.outbox);
         if let Some(r) = &mut self.mon.remote {
+            v.append(&mut r.outbox);
+        }
+        if let Some(r) = &mut self.dev.remote {
             v.append(&mut r.outbox);
         }
         v
@@ -299,11 +312,18 @@ impl Wifi {
             }
             self.outbox.push(self.wifi_cmd(true));
             self.status = "verbinde mit dem Server …".into();
+            let mut rest = self.dev.set_remote(true, &self.cfg.aux);
+            self.outbox.append(&mut rest);
         } else if self.mon.remote.is_some() {
             // Scan am Server aus; ein dort laufender Monitormodus läuft weiter
             self.outbox.push(self.wifi_cmd(false));
             self.mon.remote = None;
             self.mon.snap = None;
+        }
+        if !self.is_server() && self.dev.remote.is_some() {
+            // Empfänger am Server ausschalten, lokal weiter wie eingestellt
+            let mut rest = self.dev.set_remote(false, &self.cfg.aux);
+            self.outbox.append(&mut rest);
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -375,6 +395,11 @@ impl Wifi {
             match (m, &mut self.mon.remote) {
                 (WifiMsg::Snapshot(s), Some(r)) => r.inbox.push(Ok(s)),
                 (WifiMsg::MonEnd(e), Some(r)) => r.inbox.push(Err(e)),
+                (WifiMsg::Aux(v), _) => {
+                    if let Some(r) = &mut self.dev.remote {
+                        r.inbox.extend(v);
+                    }
+                }
                 (m, _) => remote_msgs.push(m),
             }
         }
@@ -425,7 +450,7 @@ impl Wifi {
                         self.aps.clear();
                         changed = true;
                     }
-                    WifiMsg::Snapshot(_) | WifiMsg::MonEnd(_) => {}
+                    WifiMsg::Snapshot(_) | WifiMsg::MonEnd(_) | WifiMsg::Aux(_) => {}
                 }
             }
             // Monitormodus am Server: Scan ist dort angehalten, Netze aus dem Monitor
@@ -599,6 +624,14 @@ impl Wifi {
             };
             ui.selectable_value(&mut self.tab, Tab::Monitor, ml)
                 .on_hover_text("Monitormodus: Kanalauslastung, Clients, Angriffserkennung");
+            let n = self.dev.device_count();
+            let dl = if self.dev.running() {
+                format!("Funkgeräte ({n})")
+            } else {
+                "Funkgeräte".into()
+            };
+            ui.selectable_value(&mut self.tab, Tab::Devices, strong(&dl))
+                .on_hover_text("BLE, Zigbee, Thread über einen Zusatzempfänger (ESP32)");
             ui.separator();
             if matches!(self.tab, Tab::Networks | Tab::History) {
                 self.filter_row(ui, band);
@@ -628,6 +661,10 @@ impl Wifi {
                     .map(|a| (a.bssid, a.ssid.clone()))
                     .collect();
                 self.mon.ui(ui, &mut self.cfg.monitor, &ifaces, &names);
+                None
+            }
+            Tab::Devices => {
+                self.dev.ui(ui, &mut self.cfg.aux, now);
                 None
             }
         }
