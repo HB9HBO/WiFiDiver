@@ -83,8 +83,7 @@ impl StepPlan {
 }
 
 /// Leistungsdichte nach Welch (ohne Überlappung, Blackman-Fenster) in dBFS, fftshifted;
-/// die DC-Spitze der Bandmitte wird aus den Nachbarn interpoliert. Wahlweise als Mittel über die
-/// Segmente oder als Spitze (Maximum je Bin: kurze Pakete bleiben in voller Stärke sichtbar).
+/// die DC-Spitze der Bandmitte wird aus den Nachbarn interpoliert.
 pub struct Welch {
     fft: Arc<dyn Fft<f32>>,
     n: usize,
@@ -120,13 +119,8 @@ impl Welch {
         self.n
     }
 
-    /// `samples` (Vielfaches von n, Rest wird ignoriert) → `out_db` (Länge n), Mittel
+    /// `samples` (Vielfaches von n, Rest wird ignoriert) → `out_db` (Länge n)
     pub fn psd(&mut self, samples: &[Complex32], out_db: &mut [f32]) {
-        self.psd_with(samples, out_db, false);
-    }
-
-    /// Wie [`Welch::psd`], mit `peak` das Maximum je Bin statt des Mittels
-    pub fn psd_with(&mut self, samples: &[Complex32], out_db: &mut [f32], peak: bool) {
         let n = self.n;
         let segs = samples.len() / n;
         if segs == 0 {
@@ -140,17 +134,11 @@ impl Welch {
             }
             self.fft
                 .process_with_scratch(&mut self.buf, &mut self.scratch);
-            if peak {
-                for (a, b) in self.acc.iter_mut().zip(&self.buf) {
-                    *a = a.max(b.norm_sqr());
-                }
-            } else {
-                for (a, b) in self.acc.iter_mut().zip(&self.buf) {
-                    *a += b.norm_sqr();
-                }
+            for (a, b) in self.acc.iter_mut().zip(&self.buf) {
+                *a += b.norm_sqr();
             }
         }
-        let scale = 1.0 / (self.norm * if peak { 1.0 } else { segs as f32 });
+        let scale = 1.0 / (self.norm * segs as f32);
         let half = n / 2;
         for (i, o) in out_db.iter_mut().enumerate().take(n) {
             let p = self.acc[(i + half) % n] * scale; // fftshift
@@ -225,31 +213,6 @@ mod tests {
         assert_eq!(imax, 128 + 32);
         assert!(vmax.abs() < 0.5, "{vmax}");
         assert!(out[20] < -60.0);
-    }
-
-    #[test]
-    fn welch_peak_keeps_short_burst() {
-        let n = 256;
-        let segs = 16;
-        let mut w = Welch::new(n);
-        // Ton nur im dritten Segment (kurzes Paket), sonst Stille
-        let x: Vec<Complex32> = (0..n * segs)
-            .map(|i| {
-                if i / n == 2 {
-                    let ph = 2.0 * std::f32::consts::PI * 32.0 * i as f32 / n as f32;
-                    Complex32::new(ph.cos(), ph.sin())
-                } else {
-                    Complex32::default()
-                }
-            })
-            .collect();
-        let (mut mean, mut peak) = (vec![0.0; n], vec![0.0; n]);
-        w.psd_with(&x, &mut mean, false);
-        w.psd_with(&x, &mut peak, true);
-        let k = 128 + 32;
-        assert!(peak[k].abs() < 0.5, "{}", peak[k]); // volle Stärke
-        let diff = peak[k] - mean[k];
-        assert!((diff - 10.0 * (segs as f32).log10()).abs() < 0.5, "{diff}");
     }
 
     #[test]

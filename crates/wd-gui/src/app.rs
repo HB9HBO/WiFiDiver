@@ -463,7 +463,16 @@ impl WdApp {
             .fold(q(0.999), f32::max);
         self.waterfall.lo_db = (floor - 3.0).round();
         self.waterfall.hi_db = (top + 2.0).max(floor + 20.0).round();
-        self.spectrum.lo_db = ((floor - 10.0) / 10.0).floor() * 10.0;
+        // knapp unter dem Rauschband: tiefster Wert des aktuellen Sweeps (das Rauschen streut je
+        // nach Gerät und Mittelung unterschiedlich weit unter den Mittelwert; die Dichte sammelt
+        // über Sekunden noch etwas tiefere) minus 2 dB, mindestens 5 dB unter dem Rauschboden
+        let low = self
+            .live
+            .iter()
+            .copied()
+            .filter(|x| !x.is_nan())
+            .fold(floor - 3.0, f32::min);
+        self.spectrum.lo_db = (low - 2.0).min(floor - 5.0).floor();
         self.spectrum.hi_db = ((top + 10.0) / 10.0).ceil() * 10.0;
     }
 
@@ -2146,16 +2155,6 @@ fn uhd_rows(ui: &mut egui::Ui, s: &mut UhdSettings, running: bool, w: &mut ColW)
         ui,
         egui::Slider::new(&mut s.averages, 1..=512).logarithmic(true),
     );
-    ui.end_row();
-    ui.label("Detektor").on_hover_text(
-        "Mittel: ruhiges Rauschen, kurze Pakete werden über die Segmente heruntergemittelt.\n\
-         Spitze: Maximum über die Segmente – kurze Pakete (BLE, einzelne WLAN-Frames) bleiben in \
-         voller Stärke sichtbar und werden erkannt; das Rauschen liegt ~5 dB höher.",
-    );
-    ui.horizontal(|ui| {
-        ui.radio_value(&mut s.peak, false, "Mittel");
-        ui.radio_value(&mut s.peak, true, "Spitze");
-    });
     ui.end_row();
     ui.label("Genutzte Bandbreite").on_hover_text(
         "Anteil der Abtastrate pro Schritt; der Rest (Filterflanken) wird verworfen",

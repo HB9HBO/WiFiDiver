@@ -699,7 +699,7 @@ impl Worker {
                 if !ok {
                     continue;
                 }
-                welch.psd_with(&buf[discard..], &mut spec, self.settings.peak);
+                welch.psd(&buf[discard..], &mut spec);
                 p[st.g0..st.g0 + st.count].copy_from_slice(&spec[st.j0..st.j0 + st.count]);
                 got_any = true;
             }
